@@ -430,3 +430,23 @@ async def test_compensacao_isola_excecao_de_um_item(service, mock_estoque_ok, mo
     assert mock_estoque_ok.release_reserva.await_count == 2, (
         "os dois itens reservados precisam ser compensados, mesmo com erro no primeiro"
     )
+
+
+async def test_circuito_aberto_responde_503_com_retry_after(
+    service, mock_estoque_ok, mock_sqs
+):
+    """INDISPONIVEL (circuito aberto) vira 503 rápido, sem compensação inútil (issue #16)."""
+    mock_estoque_ok.check_and_reserve = AsyncMock(
+        return_value=ReservaResult(
+            sucesso=False, status=StatusReserva.INDISPONIVEL, mensagem="Circuito aberto"
+        )
+    )
+
+    with pytest.raises(HTTPException) as erro:
+        await service.criar_pedido(
+            vendedor_id=uuid.uuid4(), payload=_dto((uuid.uuid4(), 1, "1.00"))
+        )
+
+    assert erro.value.status_code == 503
+    assert erro.value.headers == {"Retry-After": "5"}
+    assert mock_estoque_ok.release_reserva.await_count == 0

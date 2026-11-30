@@ -14,6 +14,7 @@ import jwt
 import pytest
 from httpx import AsyncClient
 
+from app.clients.circuit_breaker import CircuitBreaker
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.main import STATIC_DIR, app
@@ -222,6 +223,8 @@ async def test_estoque_client_consultar_item_cenarios(monkeypatch: pytest.Monkey
     monkeypatch.setitem(sys.modules, "app.clients.estoque_pb2", fake_pb2)
 
     cliente = EstoqueClient.__new__(EstoqueClient)
+    # `__new__` pula o __init__: o Circuit Breaker precisa ser injetado à mão.
+    cliente._breaker = CircuitBreaker("estoque", falhas_limite=100, reset_segundos=60)
 
     # 1. Cliente indisponível (_available = False)
     cliente._available = False

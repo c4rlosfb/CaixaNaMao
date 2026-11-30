@@ -330,6 +330,13 @@ def _raise_for_reserva_status(reserva_status: StatusReserva, item_id: uuid.UUID)
             detail=f"Item {item_id} momentaneamente bloqueado, tente novamente",
             headers={"Retry-After": "1"},
         )
+    elif reserva_status == StatusReserva.INDISPONIVEL:
+        # Circuito aberto: a chamada nem saiu para a rede (issue #16).
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Serviço de estoque indisponível, tente novamente em instantes",
+            headers={"Retry-After": "5"},
+        )
     else:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
