@@ -63,7 +63,7 @@ def criar_servicer(
     estoque_pb2, estoque_pb2_grpc = carregar_stubs()
 
     class EstoqueServiceServicer(estoque_pb2_grpc.EstoqueServiceServicer):  # type: ignore[misc]
-        """Handler dos 3 RPCs do contrato."""
+        """Handler dos 3 RPCs de reserva (as RPCs de Escrow entram na issue #51)."""
 
         async def CheckAndReserve(self, request, context):
             item_id = await _uuid_valido(request.item_id, "item_id", context)
