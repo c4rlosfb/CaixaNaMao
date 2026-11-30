@@ -162,6 +162,11 @@ async def test_rotas_existentes_preservadas(client: AsyncClient) -> None:
 async def test_catalogo_sincronizado_com_seed_dev() -> None:
     """Garante que os IDs, nomes e preços em CATALOGO_PRODUTOS estão alinhados com scripts/seed_dev.sql."""
     seed_path = Path(__file__).resolve().parents[3] / "scripts" / "seed_dev.sql"
+    if not seed_path.is_file():
+        pytest.skip(
+            "scripts/seed_dev.sql só existe no checkout: a imagem copia apenas "
+            "servico-pedidos/ e o seed é script de dev, não artefato do serviço"
+        )
     conteudo_seed = seed_path.read_text(encoding="utf-8")
 
     for produto in CATALOGO_PRODUTOS:
