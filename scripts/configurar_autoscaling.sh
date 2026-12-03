@@ -16,6 +16,7 @@ AMI_ID=""
 SG_ID=""
 SUBNET_IDS=""
 KEY_NAME=""
+IAM_INSTANCE_PROFILE="LabInstanceProfile"
 INSTANCE_TYPE="t3.micro"
 MIN_SIZE="1"
 DESIRED_CAPACITY="1"
@@ -29,21 +30,22 @@ usage() {
 Uso: bash scripts/configurar_autoscaling.sh [opções]
 
 Opções obrigatórias (fora de --cleanup):
-  --ami-id <ami-...>         AMI Ubuntu Server 24.04/22.04 LTS
-  --sg-id <sg-...>           Security Group (caixanamao-homolog-sg)
-  --subnet-ids <s1,s2>       Lista de Subnet IDs separada por vírgula
+  --ami-id <ami-...>               AMI Ubuntu Server 24.04/22.04 LTS
+  --sg-id <sg-...>                 Security Group (caixanamao-homolog-sg)
+  --subnet-ids <s1,s2>             Lista de Subnet IDs separada por vírgula
 
 Opções adicionais:
-  --key-name <NOME>          Nome do Key Pair EC2 (opcional)
-  --instance-type <TIPO>     Tipo de instância (padrão: t3.micro)
-  --min-size <N>             Capacidade mínima do ASG (padrão: 1)
-  --desired-capacity <N>     Capacidade desejada inicial (padrão: 1)
-  --max-size <N>             Capacidade máxima do ASG (padrão: 2)
-  --cpu-target <PCT>         Alvo de CPU para Target Tracking (padrão: 70)
-  --region <REGION>          Região AWS (padrão: us-east-1)
-  --dry-run                  Simula os comandos sem alterar recursos na AWS
-  --cleanup                  Remove ASG e Launch Template
-  -h, --help                 Exibe esta ajuda
+  --key-name <NOME>                Nome do Key Pair EC2 (opcional)
+  --iam-instance-profile <NOME>    Instance Profile para CloudWatch Agent (padrão: LabInstanceProfile; use 'none' para omitir)
+  --instance-type <TIPO>           Tipo de instância (padrão: t3.micro)
+  --min-size <N>                   Capacidade mínima do ASG (padrão: 1)
+  --desired-capacity <N>           Capacidade desejada inicial (padrão: 1)
+  --max-size <N>                   Capacidade máxima do ASG (padrão: 2; recomenda-se 1 para stack stateful sem ALB)
+  --cpu-target <PCT>               Alvo de CPU para Target Tracking (padrão: 70)
+  --region <REGION>                Região AWS (padrão: us-east-1)
+  --dry-run                        Simula os comandos sem alterar recursos na AWS
+  --cleanup                        Remove ASG e Launch Template
+  -h, --help                       Exibe esta ajuda
 EOF
 }
 
@@ -53,6 +55,7 @@ while [ "$#" -gt 0 ]; do
         --sg-id) SG_ID="${2:-}"; shift 2 ;;
         --subnet-ids) SUBNET_IDS="${2:-}"; shift 2 ;;
         --key-name) KEY_NAME="${2:-}"; shift 2 ;;
+        --iam-instance-profile) IAM_INSTANCE_PROFILE="${2:-}"; shift 2 ;;
         --instance-type) INSTANCE_TYPE="${2:-}"; shift 2 ;;
         --min-size) MIN_SIZE="${2:-}"; shift 2 ;;
         --desired-capacity) DESIRED_CAPACITY="${2:-}"; shift 2 ;;
@@ -85,6 +88,7 @@ if [ "$DRY_RUN" = "true" ]; then
     echo "==================== [DRY-RUN] AWS Auto Scaling ===================="
     echo "Região           : ${REGION}"
     echo "Launch Template  : ${LT_NAME} (${INSTANCE_TYPE}, AMI=${AMI_ID:-<cleanup>}, SG=${SG_ID:-<cleanup>})"
+    echo "Instance Profile : ${IAM_INSTANCE_PROFILE}"
     echo "Auto Scaling Grp : ${ASG_NAME} (min=${MIN_SIZE}, desired=${DESIRED_CAPACITY}, max=${MAX_SIZE})"
     echo "Subnets          : ${SUBNET_IDS:-<cleanup>}"
     echo "Target Tracking  : ${POLICY_NAME} (ASGAverageCPUUtilization = ${CPU_TARGET}%)"
@@ -118,7 +122,12 @@ if [ -n "$KEY_NAME" ]; then
     KEY_PART=",\"KeyName\":\"${KEY_NAME}\""
 fi
 
-LT_DATA_JSON="{\"ImageId\":\"${AMI_ID}\",\"InstanceType\":\"${INSTANCE_TYPE}\",\"SecurityGroupIds\":[\"${SG_ID}\"]${KEY_PART},\"UserData\":\"${USERDATA_B64}\"}"
+PROFILE_PART=""
+if [ -n "$IAM_INSTANCE_PROFILE" ] && [ "$IAM_INSTANCE_PROFILE" != "none" ]; then
+    PROFILE_PART=",\"IamInstanceProfile\":{\"Name\":\"${IAM_INSTANCE_PROFILE}\"}"
+fi
+
+LT_DATA_JSON="{\"ImageId\":\"${AMI_ID}\",\"InstanceType\":\"${INSTANCE_TYPE}\",\"SecurityGroupIds\":[\"${SG_ID}\"]${KEY_PART}${PROFILE_PART},\"UserData\":\"${USERDATA_B64}\"}"
 
 LT_EXISTS="$(aws ec2 describe-launch-templates \
     --region "$REGION" \
@@ -139,6 +148,8 @@ else
         --region "$REGION" \
         --launch-template-name "$LT_NAME" \
         --launch-template-data "$LT_DATA_JSON" >/dev/null
+    echo "==> AVISO: instâncias já em execução só recebem a nova versão do Launch Template após:"
+    echo "    aws autoscaling start-instance-refresh --region \"${REGION}\" --auto-scaling-group-name \"${ASG_NAME}\""
 fi
 
 ASG_EXISTS="$(aws autoscaling describe-auto-scaling-groups \

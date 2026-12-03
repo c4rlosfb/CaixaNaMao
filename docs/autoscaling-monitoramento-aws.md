@@ -33,9 +33,22 @@ bash scripts/configurar_cloudwatch.sh --instance-id <INSTANCE_ID_EC2> --region u
 
 O dashboard `CaixaNaMao-Observabilidade` monitora:
 - `AWS/EC2: CPUUtilization`
-- `CaixaNaMao/EC2: mem_used_percent` e `swap_used_percent` (críticos na `t3.micro` com 1 GB RAM + 2 GB Swap)
+- `CaixaNaMao/EC2: mem_used_percent` e `swap_used_percent` (críticos na `t3.micro` com 1 GB RAM + 2 GB Swap — publicados pelo CloudWatch Agent)
 - `AWS/EC2: NetworkIn` / `NetworkOut`
 - `AWS/EC2: StatusCheckFailed`
+
+#### Instalação manual do CloudWatch Agent numa EC2 já existente
+Em instâncias lançadas pelo ASG (`ec2-userdata.sh`), o agente é baixado e iniciado automaticamente. Para habilitar métricas de RAM/Swap e envio de logs numa EC2 criada manualmente (com `LabInstanceProfile` anexado):
+
+```bash
+curl -fsSL https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb -o /tmp/cw-agent.deb
+sudo dpkg -i /tmp/cw-agent.deb && rm -f /tmp/cw-agent.deb
+sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -c "file:/home/ubuntu/CaixaNaMao/infra/aws/cloudwatch-agent-config.json" -s
+```
+
+> [!NOTE]
+> Os alarmes criados por `scripts/configurar_cloudwatch.sh` são vinculados ao `--instance-id` informado. Se o ASG substituir a instância, execute o script novamente com o novo `InstanceId` para atualizar as dimensões dos alarmes.
 
 ### 2.2 Auto Scaling Group (`t3.micro`)
 
@@ -47,19 +60,32 @@ bash scripts/configurar_autoscaling.sh \
   --subnet-ids subnet-aaa,subnet-bbb \
   --dry-run
 
-# Provisionamento real
+# Provisionamento real (usa --iam-instance-profile LabInstanceProfile por padrão;
+# para demonstração stateful sem ALB, recomenda-se --max-size 1)
 bash scripts/configurar_autoscaling.sh \
   --ami-id <AMI_UBUNTU_24_04> \
   --sg-id <SECURITY_GROUP_ID> \
   --subnet-ids <SUBNET_1>,<SUBNET_2> \
-  --key-name <KEY_PAIR_NAME>
+  --key-name <KEY_PAIR_NAME> \
+  --max-size 1
 ```
+
+> [!TIP]
+> Se o laboratório não permitir `LabInstanceProfile`, passe `--iam-instance-profile none`. Caso atualize o `ec2-userdata.sh` e rode o script novamente, aplique a nova versão do Launch Template às instâncias em execução com:
+> `aws autoscaling start-instance-refresh --auto-scaling-group-name caixanamao-asg`
 
 ### 2.3 Limpeza ao Final da Sessão (`--cleanup`)
 
 ```bash
 bash scripts/configurar_autoscaling.sh --cleanup
 bash scripts/configurar_cloudwatch.sh --cleanup
+```
+
+### 2.4 Diagnóstico do Bootstrap (`ec2-userdata.sh`)
+Em caso de falha no boot automático de uma instância do ASG, verifique os marcadores `[AVISO][userdata]` e `[ERRO][userdata]` nos logs:
+```bash
+sudo cat /var/log/caixanamao/userdata-bootstrap.log
+cat /var/log/caixanamao/deploy.log
 ```
 
 ---
