@@ -448,5 +448,5 @@ async def test_circuito_aberto_responde_503_com_retry_after(
         )
 
     assert erro.value.status_code == 503
-    assert erro.value.headers == {"Retry-After": "5"}
+    assert erro.value.headers == {"Retry-After": "30"}
     assert mock_estoque_ok.release_reserva.await_count == 0

@@ -102,7 +102,7 @@ async def test_erro_de_negocio_do_servidor_nao_abre_o_circuito(
     assert cliente.circuito.estado is EstadoCircuito.FECHADO
 
 
-async def test_release_e_consulta_respeitam_o_circuito_aberto(
+async def test_consulta_respeita_o_circuito_aberto(
     cliente: EstoqueClient, stub: MagicMock
 ) -> None:
     stub.CheckAndReserve.side_effect = FakeRpcError(grpc.StatusCode.UNAVAILABLE)
@@ -110,14 +110,39 @@ async def test_release_e_consulta_respeitam_o_circuito_aberto(
     await _reservar(cliente)
     assert cliente.circuito.estado is EstadoCircuito.ABERTO
 
-    release = await cliente.release_reserva(uuid.uuid4(), 1, uuid.uuid4())
     consulta = await cliente.consultar_item(uuid.uuid4())
 
-    assert release.sucesso is False
-    assert "circuito aberto" in release.mensagem
     assert consulta is None
-    assert stub.ReleaseReserva.await_count == 0
     assert stub.ConsultarItem.await_count == 0
+
+
+async def test_compensacao_release_reserva_passa_mesmo_com_circuito_aberto(
+    cliente: EstoqueClient, stub: MagicMock
+) -> None:
+    """Regressão do PR #57: reserva A OK -> N timeouts -> circuito ABERTO -> compensação chega ao stub."""
+    item_a = uuid.uuid4()
+    pedido_id = uuid.uuid4()
+
+    # Item A reservado com sucesso; itens seguintes sofrem DEADLINE_EXCEEDED e abrem o circuito.
+    stub.CheckAndReserve.side_effect = [
+        MagicMock(sucesso=True, status=StatusReserva.CONFIRMADO.value, mensagem="OK"),
+        FakeRpcError(grpc.StatusCode.DEADLINE_EXCEEDED),
+        FakeRpcError(grpc.StatusCode.DEADLINE_EXCEEDED),
+    ]
+    stub.ReleaseReserva.return_value = MagicMock(sucesso=True, mensagem="Reserva liberada")
+
+    res_a = await cliente.check_and_reserve(item_a, 1, pedido_id, uuid.uuid4())
+    assert res_a.sucesso is True
+    await _reservar(cliente)
+    await _reservar(cliente)
+    assert cliente.circuito.estado is EstadoCircuito.ABERTO
+
+    # Compensação não pode ser bloqueada pelo circuito aberto, senão a reserva de A fica órfã.
+    release = await cliente.release_reserva(item_a, 1, pedido_id)
+
+    assert release.sucesso is True
+    assert stub.ReleaseReserva.await_count == 1
+    assert cliente.circuito.estado is EstadoCircuito.FECHADO
 
 
 async def test_recuperacao_fecha_o_circuito_apos_a_sondagem(

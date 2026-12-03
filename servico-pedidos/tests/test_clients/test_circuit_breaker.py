@@ -90,3 +90,33 @@ def test_falha_na_sondagem_reabre_e_reinicia_a_janela() -> None:
     assert breaker.permite_chamada() is False
     agora[0] = 20.0
     assert breaker.permite_chamada() is True
+
+
+def test_meio_aberto_libera_apenas_uma_sonda_concorrente() -> None:
+    breaker, agora = _breaker(falhas_limite=1, reset_segundos=10.0)
+    breaker.registrar_falha()
+    agora[0] = 10.0
+
+    resultados = [breaker.permite_chamada() for _ in range(5)]
+
+    assert resultados == [True, False, False, False, False]
+    assert breaker.estado is EstadoCircuito.MEIO_ABERTO
+
+    # Após sucesso da sonda, o circuito fecha e volta a liberar chamadas normalmente.
+    breaker.registrar_sucesso()
+    assert breaker.estado is EstadoCircuito.FECHADO
+    assert breaker.permite_chamada() is True
+
+
+def test_reset_segundos_minimo_nao_desliga_o_circuito() -> None:
+    breaker, agora = _breaker(falhas_limite=1, reset_segundos=0.0)
+    assert breaker.reset_segundos == 1.0
+
+    breaker.registrar_falha()
+    assert breaker.estado is EstadoCircuito.ABERTO
+    assert breaker.permite_chamada() is False
+
+    agora[0] = 0.9
+    assert breaker.permite_chamada() is False
+    agora[0] = 1.0
+    assert breaker.permite_chamada() is True

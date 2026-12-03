@@ -125,11 +125,13 @@ O `503` de item bloqueado acompanha o header `Retry-After: 1`, porque nesse caso
 temporária: a recomendação é repetir. O `503` de falha de persistência informa que o estoque foi
 liberado antes de responder.
 
-O `503` de **circuito aberto** acompanha `Retry-After: 5` e é respondido **sem chamar o gRPC**:
-depois de `CIRCUIT_BREAKER_FALHAS_LIMITE` falhas de transporte consecutivas (`UNAVAILABLE` ou
-`DEADLINE_EXCEEDED`), o `servico-pedidos` deixa de tentar o estoque até a janela de
-`CIRCUIT_BREAKER_RESET_SEGUNDOS` vencer, quando uma chamada de sondagem decide entre fechar e
-reabrir o circuito. Erro de negócio devolvido pelo estoque (ex.: `NOT_FOUND`) não abre o circuito.
+O `503` de **circuito aberto** acompanha `Retry-After` derivado de `CIRCUIT_BREAKER_RESET_SEGUNDOS`
+(default `30`s) e é respondido **sem chamar o gRPC**: depois de `CIRCUIT_BREAKER_FALHAS_LIMITE`
+falhas de transporte consecutivas (`UNAVAILABLE` ou `DEADLINE_EXCEEDED`), o `servico-pedidos`
+deixa de tentar novas reservas/consultas até a janela vencer, quando uma única chamada de sondagem
+decide entre fechar e reabrir o circuito. Chamadas de compensação (`ReleaseReserva`) não são
+bloqueadas pelo circuito aberto para evitar reservas órfãs. Erro de negócio devolvido pelo estoque
+(ex.: `NOT_FOUND`) não abre o circuito.
 
 ---
 

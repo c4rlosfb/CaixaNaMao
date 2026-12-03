@@ -160,6 +160,9 @@ class EstoqueClient:
                 status=StatusReserva.ERRO,
                 mensagem=str(exc),
             )
+        except Exception:
+            self._breaker.liberar_sonda()
+            raise
 
     async def release_reserva(
         self,
@@ -167,10 +170,15 @@ class EstoqueClient:
         quantidade: int,
         pedido_id: uuid.UUID,
     ) -> ReleaseResult:
+        """Libera reserva de estoque (compensação / cancelamento).
+
+        Intencionalmente **não** consulta `permite_chamada()` do Circuit Breaker:
+        quando o circuito abre no meio de um pedido multi-item, bloquear a
+        compensação deixaria reservas órfãs para um pedido inexistente. O desfecho
+        da chamada continua alimentando o estado do circuito.
+        """
         if not self._available or self._stub is None:
             return ReleaseResult(sucesso=False, mensagem="Serviço de estoque indisponível")
-        if not self._breaker.permite_chamada():
-            return ReleaseResult(sucesso=False, mensagem="Serviço de estoque indisponível (circuito aberto)")
         try:
             from app.clients import estoque_pb2  # type: ignore[import]
 
@@ -217,6 +225,7 @@ class EstoqueClient:
             logger.error("gRPC ConsultarItem falhou para o item %s: %s", item_id, exc)
             return None
         except Exception as exc:
+            self._breaker.liberar_sonda()
             logger.error("Erro inesperado ao consultar item %s: %s", item_id, exc)
             return None
 
