@@ -1,0 +1,92 @@
+"""Testes do endpoint de reestoque de demonstração e sincronia do seed."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.config import settings
+from app.demo_seed import ITENS_SEED_DEMO
+from app.health import criar_app_health
+from app.models.item import Item
+
+
+async def _cliente(app) -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+
+
+async def test_reestocar_desabilitado_por_padrao(
+    session_factory,
+    redis_fake,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sem a flag PERMITIR_REESTOQUE_DEMO, POST /reestocar deve responder 404."""
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", False)
+    app = criar_app_health(session_factory=session_factory, redis_client=redis_fake)
+
+    async with await _cliente(app) as cliente:
+        resposta = await cliente.post("/reestocar")
+
+    assert resposta.status_code == 404
+
+
+async def test_reestocar_habilitado_restaura_saldos_e_preserva_lock_ativo(
+    session_factory,
+    redis_fake,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restaura os 4 itens sem apagar chaves de lock do Redis (preserva posse da ADR-004)."""
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
+    chave_lock = "lock:estoque:44444444-4444-4444-4444-444444444444"
+    await redis_fake.set(chave_lock, "dono-em-voo", nx=True, ex=30)
+
+    # Simula item já esgotado antes do reset
+    agua = ITENS_SEED_DEMO[3]
+    async with session_factory() as session:
+        session.add(
+            Item(
+                id=agua["id"],
+                nome=agua["nome"],
+                descricao=agua["descricao"],
+                preco=agua["preco"],
+                quantidade_disponivel=0,
+                quantidade_reservada=1,
+            )
+        )
+        await session.commit()
+
+    app = criar_app_health(session_factory=session_factory, redis_client=redis_fake)
+    async with await _cliente(app) as cliente:
+        resposta = await cliente.post("/reestocar")
+
+    assert resposta.status_code == 200
+    assert resposta.json()["status"] == "ok"
+
+    # Confirma restauração no banco
+    async with session_factory() as session:
+        for esperado in ITENS_SEED_DEMO:
+            item_db = await session.get(Item, esperado["id"])
+            assert item_db is not None
+            assert item_db.nome == esperado["nome"]
+            assert item_db.preco == esperado["preco"]
+            assert item_db.quantidade_disponivel == esperado["quantidade_disponivel"]
+            assert item_db.quantidade_reservada == esperado["quantidade_reservada"]
+
+    # Lock ativo no Redis não pode ser deletado sem verificação de posse
+    assert await redis_fake.get(chave_lock) == "dono-em-voo"
+
+
+def test_demo_seed_sincronizado_com_seed_dev_sql() -> None:
+    """Garante que ITENS_SEED_DEMO permanece alinhado com scripts/seed_dev.sql."""
+    seed_path = Path(__file__).resolve().parents[2] / "scripts" / "seed_dev.sql"
+    if not seed_path.exists():
+        pytest.skip("scripts/seed_dev.sql não disponível dentro da imagem de build isolada")
+
+    conteudo_seed = seed_path.read_text(encoding="utf-8")
+    for item in ITENS_SEED_DEMO:
+        assert str(item["id"]) in conteudo_seed
+        assert item["nome"] in conteudo_seed
+        assert f"{item['preco']:.2f}" in conteudo_seed
+        assert f"{item['preco']:.2f}, {item['quantidade_disponivel']}, 0" in conteudo_seed

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -14,6 +17,7 @@ from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.schemas.produto import CATALOGO_PRODUTOS, CATALOGO_PRODUTOS_MAP, ProdutoResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/produtos", tags=["produtos"])
 
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
@@ -119,25 +123,29 @@ async def get_produto(
 @router.post(
     "/reestocar",
     include_in_schema=False,
-    summary="Aciona o reestoque dos itens e limpeza de travas para demonstração",
+    summary="Aciona o reestoque dos itens para demonstração",
 )
 async def reestocar_produtos() -> dict[str, str]:
-    """Chama o servico-estoque para reexecutar o seed de demonstração."""
-    import urllib.error
-    import urllib.request
+    """Chama o servico-estoque para reexecutar o seed de demonstração (somente demo)."""
+    if not settings.permitir_reestoque_demo:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reestoque de demonstração desabilitado neste ambiente",
+        )
 
-    url = f"http://{settings.estoque_grpc_host}:8002/reestocar"
+    url = f"{settings.estoque_http_url.rstrip('/')}/reestocar"
+    req = urllib.request.Request(url, data=b"", method="POST")
+
+    def _do_post() -> bytes:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            return resp.read()
+
     try:
-        req = urllib.request.Request(url, data=b"", method="POST")
-
-        def _do_post():
-            with urllib.request.urlopen(req, timeout=5.0) as resp:
-                return resp.read()
-
         await asyncio.to_thread(_do_post)
         return {"status": "ok", "mensagem": "Estoque restaurado com sucesso"}
-    except Exception as exc:
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        logger.warning("Falha ao acionar reestoque no servico-estoque: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Falha ao acionar reestoque no servico-estoque: {exc}",
-        )
+            detail="Falha ao acionar reestoque no serviço de estoque",
+        ) from exc
