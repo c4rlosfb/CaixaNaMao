@@ -28,9 +28,14 @@ Execute estes passos na máquina da apresentação 5 minutos antes de iniciar.
 
 Na raiz do repositório:
 ```bash
-# Subir toda a infraestrutura e microsserviços
-docker compose up -d --build
+# Subir toda a infraestrutura e microsserviços (com endpoints de demonstração habilitados)
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
 ```
+
+> [!WARNING]
+> **Segurança do botão "Reestocar Itens" em homologação (EC2):** por padrão (`PERMITIR_REESTOQUE_DEMO=false` no `.env.example` e no `docker-compose.homolog.yml`), `POST /produtos/reestocar` responde `HTTP 404`.
+> Para habilitar o botão na apresentação em nuvem, suba com o overlay de demo (`docker compose -f docker-compose.yml -f docker-compose.homolog.yml -f docker-compose.demo.yml up -d`) ou defina `PERMITIR_REESTOQUE_DEMO=true` no `.env` antes de `bash scripts/deploy.sh`.
+> **Com a flag ligada em homologação, a rota fica pública sem autenticação** — ao final da demonstração, suba novamente sem `docker-compose.demo.yml` (ou volte `PERMITIR_REESTOQUE_DEMO=false` no `.env`).
 
 Aguarde cerca de 20 segundos até que todos os serviços fiquem `healthy`:
 ```bash
