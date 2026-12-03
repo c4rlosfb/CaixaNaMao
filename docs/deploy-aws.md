@@ -183,3 +183,5 @@ Para evitar consumo desnecessário de horas ou créditos de nuvem após a valida
 
 > [!WARNING]
 > No **AWS Academy Sandbox** a instância é **destruída ao fim da sessão** (não fica parada esperando a próxima). Ao reabrir o laboratório, o provisionamento é feito de novo — instância, Security Group, Swap §4.3 e deploy — e o **IP público será outro**: confira-o no painel antes de qualquer teste (ver o aviso importante na §3.1).
+>
+> Para automação de **Auto Scaling Group** e observabilidade no **CloudWatch**, consulte [`docs/autoscaling-monitoramento-aws.md`](./autoscaling-monitoramento-aws.md).
