@@ -1,0 +1,795 @@
+/* Controlador principal do CaixaNaMao PWA (Issue #53) */
+
+import { api, configurarClienteApi, isOffline } from "./api.js";
+import {
+  atualizarCotasLocaisAposSync,
+  atualizarStatusVendasSync,
+  gerarUUID,
+  getApiBaseUrl,
+  getSessaoValor,
+  limparSessaoAuth,
+  limparVendasSincronizadas,
+  listarCatalogoCotas,
+  listarFilaVendas,
+  listarVendasPendentes,
+  obterOuCriarTerminalId,
+  registrarVendaOfflineAtomica,
+  salvarCatalogoCotas,
+  setApiBaseUrl,
+  setSessaoValor,
+} from "./db.js";
+
+const state = {
+  terminalId: "",
+  auth: null, // { access_token, refresh_token, role, barraca_id, nome_barraca, login }
+  modoOfflineForcado: false,
+  modoDemoLocal: false,
+  catalogo: [],
+  carrinho: new Map(), // item_id -> { item_id, nome, preco, quantidade }
+  filaVendas: [],
+  adminBarracas: [],
+  adminCotas: [],
+  sincronizando: false,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(valor) {
+  return String(valor ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function moeda(valor) {
+  return Number(valor || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function toast(mensagem, tipo = "info") {
+  const box = $("toast-container");
+  const el = document.createElement("div");
+  el.className = `toast ${tipo}`;
+  el.textContent = mensagem;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function registrarServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("Service Worker nao registrado:", err);
+    });
+  }
+}
+
+function atualizarBarraStatus() {
+  const offline = isOffline();
+  const badge = $("badge-conectividade");
+  const btnOffline = $("btn-toggle-offline");
+  const avisoPdv = $("aviso-offline-pdv");
+
+  if (offline) {
+    badge.className = "badge badge-offline";
+    badge.textContent = "🟠 OFFLINE (Modo Avião)";
+  } else {
+    badge.className = "badge badge-online";
+    badge.textContent = "🟢 ONLINE";
+  }
+
+  btnOffline.textContent = state.modoOfflineForcado ? "Desativar Offline Forçado" : "Forçar Modo Offline";
+  if (avisoPdv) avisoPdv.classList.toggle("hidden", !offline);
+
+  const pendentes = state.filaVendas.filter((v) => v.status === "PENDENTE_SYNC" || v.status === "ERRO").length;
+  $("badge-fila-sync").textContent = `Fila de Sync: ${pendentes} venda(s) pendente(s)`;
+
+  const curto = state.terminalId ? state.terminalId.slice(0, 8) : "--------";
+  $("badge-terminal-curto").textContent = `TID: ${curto}`;
+  $("login-terminal-id").textContent = state.terminalId;
+
+  const btnCatalogo = $("btn-atualizar-catalogo");
+  const btnCota = $("btn-abrir-modal-cota");
+  const btnDevolver = $("btn-devolver-cota");
+  const btnSync = $("btn-sincronizar-agora");
+  if (btnCatalogo) btnCatalogo.disabled = offline;
+  if (btnCota) btnCota.disabled = offline;
+  if (btnDevolver) btnDevolver.disabled = offline;
+  if (btnSync) btnSync.disabled = offline || pendentes === 0 || state.sincronizando;
+}
+
+function renderizarTelas() {
+  const telaLogin = $("tela-login");
+  const telaPdv = $("tela-pdv");
+  const telaAdmin = $("tela-admin");
+  const badgeUser = $("badge-usuario");
+  const btnSair = $("btn-sair");
+
+  telaLogin.classList.add("hidden");
+  telaPdv.classList.add("hidden");
+  telaAdmin.classList.add("hidden");
+
+  if (!state.auth) {
+    telaLogin.classList.remove("hidden");
+    badgeUser.classList.add("hidden");
+    btnSair.classList.add("hidden");
+    atualizarBarraStatus();
+    return;
+  }
+
+  btnSair.classList.remove("hidden");
+  badgeUser.classList.remove("hidden");
+  badgeUser.textContent =
+    state.auth.role === "ADMIN"
+      ? "👑 ADMIN"
+      : `🏪 ${state.auth.nome_barraca || state.auth.login || "Barraca"}`;
+
+  if (state.auth.role === "ADMIN") {
+    telaAdmin.classList.remove("hidden");
+  } else {
+    telaPdv.classList.remove("hidden");
+    $("pdv-titulo-barraca").textContent = `PDV — ${state.auth.nome_barraca || "Barraca"}`;
+    renderizarCatalogo();
+    renderizarCarrinho();
+    renderizarFilaSync();
+  }
+  atualizarBarraStatus();
+}
+
+function renderizarCatalogo() {
+  const container = $("pdv-catalogo");
+  if (!state.catalogo.length) {
+    container.innerHTML = `<div class="alert alert-info">Nenhum item carregado. Clique em <strong>Atualizar Catálogo</strong> e depois em <strong>Puxar Cota</strong>.</div>`;
+    return;
+  }
+
+  container.innerHTML = state.catalogo
+    .map((item) => {
+      const noCarrinho = state.carrinho.get(item.item_id)?.quantidade || 0;
+      const cotaRestante = Math.max(0, Number(item.cota_local_disponivel || 0) - noCarrinho);
+      const classeZero = Number(item.cota_local_disponivel || 0) <= 0 ? "sem-cota" : "";
+      const classeValor = cotaRestante > 0 ? "ok" : "zero";
+
+      return `
+        <article class="product-card ${classeZero}">
+          <div class="product-top">
+            <h4 class="product-name">${esc(item.nome)}</h4>
+            <span class="product-price">${moeda(item.preco)}</span>
+          </div>
+          <p class="product-desc">${esc(item.descricao || "")}</p>
+          <div class="quota-box">
+            <div>
+              <span style="color:var(--text-muted);">Cota Local</span>
+              <span class="quota-val ${classeValor}">${cotaRestante} un</span>
+            </div>
+            <div>
+              <span style="color:var(--text-muted);">Saldo Central</span>
+              <span class="quota-val">${Number(item.saldo_geral_conhecido ?? 0)} un</span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm btn-add-item" data-item-id="${esc(item.item_id)}" ${cotaRestante <= 0 ? "disabled" : ""}>
+            ${cotaRestante <= 0 ? "Sem Cota Local" : "+ Adicionar à Venda"}
+          </button>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+function renderizarCarrinho() {
+  const lista = $("pdv-carrinho");
+  const totalEl = $("pdv-total-carrinho");
+  const btnConfirmar = $("btn-confirmar-venda");
+
+  const itens = Array.from(state.carrinho.values());
+  if (!itens.length) {
+    lista.innerHTML = `<p class="card-subtitle">Nenhum item selecionado.</p>`;
+    totalEl.textContent = moeda(0);
+    btnConfirmar.disabled = true;
+    return;
+  }
+
+  let total = 0;
+  lista.innerHTML = itens
+    .map((it) => {
+      const sub = Number(it.preco) * Number(it.quantidade);
+      total += sub;
+      return `
+        <div class="cart-item">
+          <div>
+            <strong>${esc(it.nome)}</strong><br />
+            <span class="card-subtitle">${it.quantidade}x ${moeda(it.preco)}</span>
+          </div>
+          <div class="row-inline">
+            <strong>${moeda(sub)}</strong>
+            <button type="button" class="btn btn-outline btn-sm btn-rem-item" data-item-id="${esc(it.item_id)}">-1</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  totalEl.textContent = moeda(total);
+  btnConfirmar.disabled = false;
+}
+
+function badgeStatusVenda(status) {
+  if (status === "SINCRONIZADO" || status === "SINCRONIZADO_ANTERIORMENTE") {
+    return `<span class="badge badge-online">${esc(status)}</span>`;
+  }
+  if (status === "ERRO") {
+    return `<span class="badge badge-danger">ERRO</span>`;
+  }
+  return `<span class="badge badge-offline">PENDENTE_SYNC</span>`;
+}
+
+function renderizarFilaSync() {
+  const tbody = $("tabela-fila-sync");
+  if (!state.filaVendas.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-dim);">Nenhuma venda registrada neste aparelho ainda.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = state.filaVendas
+    .map((v) => {
+      const hora = new Date(v.criado_em_offline).toLocaleTimeString("pt-BR");
+      const resumoItens = (v.itens || []).map((i) => `${i.quantidade}x ${esc(i.nome || i.item_id.slice(0, 6))}`).join(", ");
+      const cid = v.correlation_id
+        ? `<span class="mono">${esc(v.correlation_id)}</span>`
+        : `<span style="color:var(--text-dim);">aguardando sync</span>`;
+      return `
+        <tr>
+          <td>${esc(hora)}</td>
+          <td class="mono" title="${esc(v.pedido_id)}">${esc(v.pedido_id.slice(0, 13))}…</td>
+          <td>${resumoItens}</td>
+          <td><strong>${moeda(v.total)}</strong></td>
+          <td>${badgeStatusVenda(v.status)}</td>
+          <td>${cid}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+async function sincronizarCatalogoECotasOnline() {
+  if (!state.auth || state.auth.role !== "BARRACA" || isOffline()) return;
+  const [prodResp, cotasResp] = await Promise.all([
+    api.listarProdutos(),
+    api.listarCotasTerminal(state.terminalId).catch(() => ({ data: { cotas: [] } })),
+  ]);
+
+  const produtos = Array.isArray(prodResp.data) ? prodResp.data : [];
+  const cotas = Array.isArray(cotasResp.data?.cotas) ? cotasResp.data.cotas : [];
+  const mapaCotas = new Map(cotas.map((c) => [c.item_id, c]));
+
+  const consolidado = produtos.map((p) => {
+    const itemId = p.id || p.item_id;
+    const cota = mapaCotas.get(itemId);
+    return {
+      item_id: itemId,
+      barraca_id: state.auth.barraca_id,
+      nome: p.nome,
+      descricao: p.descricao || "",
+      preco: Number(p.preco),
+      saldo_geral_conhecido: Number(p.quantidade_disponivel ?? 0),
+      cota_local_disponivel: cota ? Number(cota.quantidade_alocada ?? 0) : 0,
+      expira_em: cota ? cota.expira_em : null,
+      atualizado_em: new Date().toISOString(),
+    };
+  });
+
+  await salvarCatalogoCotas(consolidado);
+  state.catalogo = await listarCatalogoCotas();
+  renderizarCatalogo();
+}
+
+async function confirmarVendaLocal() {
+  if (!state.auth || !state.carrinho.size) return;
+  const itens = Array.from(state.carrinho.values()).map((i) => ({
+    item_id: i.item_id,
+    nome: i.nome,
+    quantidade: Number(i.quantidade),
+    preco_unitario: Number(i.preco),
+  }));
+  const total = itens.reduce((acc, it) => acc + it.quantidade * it.preco_unitario, 0);
+
+  try {
+    const venda = {
+      pedido_id: gerarUUID(),
+      terminal_id: state.terminalId,
+      barraca_id: state.auth.barraca_id,
+      itens,
+      total,
+      criado_em_offline: new Date().toISOString(),
+    };
+    await registrarVendaOfflineAtomica(venda);
+    state.carrinho.clear();
+    state.catalogo = await listarCatalogoCotas();
+    state.filaVendas = await listarFilaVendas();
+    renderizarCatalogo();
+    renderizarCarrinho();
+    renderizarFilaSync();
+    atualizarBarraStatus();
+    toast(
+      isOffline()
+        ? `Venda registrada offline (${venda.pedido_id.slice(0, 8)}). Aguardando reconexão.`
+        : `Venda registrada (${venda.pedido_id.slice(0, 8)}). Pronta para sincronizar!`,
+      "success"
+    );
+  } catch (err) {
+    toast(err.message || "Falha ao registrar venda local.", "error");
+  }
+}
+
+async function sincronizarFilaAgora({ silencioso = false } = {}) {
+  if (state.sincronizando || !state.auth || state.auth.role !== "BARRACA" || isOffline()) return;
+  const pendentes = await listarVendasPendentes();
+  if (!pendentes.length) {
+    if (!silencioso) toast("Não há vendas pendentes para sincronizar.", "info");
+    return;
+  }
+
+  state.sincronizando = true;
+  atualizarBarraStatus();
+
+  try {
+    const payload = {
+      terminal_id: state.terminalId,
+      vendas: pendentes.map((v) => ({
+        pedido_id: v.pedido_id,
+        criado_em_offline: v.criado_em_offline,
+        itens: v.itens.map((i) => ({
+          item_id: i.item_id,
+          quantidade: i.quantidade,
+          preco_unitario: i.preco_unitario,
+        })),
+      })),
+      devolver_cota_restante: false,
+    };
+
+    const resp = await api.sincronizarVendasOffline(payload);
+    const resultados = resp.data?.resultados || pendentes.map((v) => ({ pedido_id: v.pedido_id, status: "SINCRONIZADO" }));
+    await atualizarStatusVendasSync(resultados, resp.correlationId);
+    if (resp.data?.cotas) {
+      await atualizarCotasLocaisAposSync(resp.data.cotas);
+    } else {
+      await sincronizarCatalogoECotasOnline();
+    }
+
+    state.catalogo = await listarCatalogoCotas();
+    state.filaVendas = await listarFilaVendas();
+    renderizarCatalogo();
+    renderizarFilaSync();
+    toast(`Lote sincronizado (${resultados.length} venda(s)) — Correlation-ID: ${resp.correlationId}`, "success");
+  } catch (err) {
+    toast(`Falha na sincronização: ${err.message || "Erro desconhecido"}`, "error");
+  } finally {
+    state.sincronizando = false;
+    atualizarBarraStatus();
+  }
+}
+
+function abrirModalPuxarCota() {
+  if (!state.catalogo.length) {
+    toast("Atualize o catálogo antes de puxar cotas.", "warning");
+    return;
+  }
+  const lista = $("modal-cota-lista");
+  lista.innerHTML = state.catalogo
+    .map(
+      (item) => `
+      <div class="quota-alloc-row">
+        <div>
+          <strong>${esc(item.nome)}</strong><br />
+          <span class="card-subtitle">Disponível na barraca: ${item.saldo_geral_conhecido} un | Cota atual: ${item.cota_local_disponivel} un</span>
+        </div>
+        <input class="input input-alloc-qtd" type="number" min="0" max="${Number(item.saldo_geral_conhecido)}" value="${item.saldo_geral_conhecido > 0 ? Math.min(5, item.saldo_geral_conhecido) : 0}" data-item-id="${esc(item.item_id)}" />
+      </div>
+    `
+    )
+    .join("");
+  $("modal-cota").classList.remove("hidden");
+}
+
+function fecharModalCota() {
+  $("modal-cota").classList.add("hidden");
+}
+
+async function confirmarAlocarCota() {
+  const inputs = Array.from(document.querySelectorAll(".input-alloc-qtd"));
+  const itens = inputs
+    .map((inp) => ({ item_id: inp.dataset.itemId, quantidade: Number(inp.value || 0) }))
+    .filter((i) => i.quantidade > 0);
+
+  if (!itens.length) {
+    toast("Informe pelo menos 1 unidade para alocar.", "warning");
+    return;
+  }
+
+  try {
+    await api.alocarCota(state.terminalId, itens);
+    await sincronizarCatalogoECotasOnline();
+    fecharModalCota();
+    toast("Cota local alocada com sucesso para este aparelho!", "success");
+  } catch (err) {
+    toast(`Erro ao alocar cota: ${err.message}`, "error");
+  }
+}
+
+async function devolverCotaRestante() {
+  const pendentes = await listarVendasPendentes();
+  if (pendentes.length > 0) {
+    toast("Sincronize as vendas pendentes antes de devolver a cota restante.", "warning");
+    return;
+  }
+  if (!window.confirm("Devolver toda a cota não vendida deste aparelho para o saldo geral da barraca?")) {
+    return;
+  }
+  try {
+    await api.devolverCota(state.terminalId, []);
+    await sincronizarCatalogoECotasOnline();
+    toast("Cota restante devolvida ao estoque da barraca.", "success");
+  } catch (err) {
+    toast(`Erro ao devolver cota: ${err.message}`, "error");
+  }
+}
+
+/* --- Funcoes ADMIN --- */
+async function carregarBarracasAdmin() {
+  try {
+    const resp = await api.adminListarBarracas();
+    state.adminBarracas = Array.isArray(resp.data) ? resp.data : [];
+    renderizarBarracasAdmin();
+    preencherSelectBarracasAdmin();
+  } catch (err) {
+    toast(`Falha ao listar barracas: ${err.message}`, "error");
+  }
+}
+
+function renderizarBarracasAdmin() {
+  const tbody = $("tabela-admin-barracas");
+  if (!state.adminBarracas.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;">Nenhuma barraca cadastrada.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.adminBarracas
+    .map(
+      (b) => `
+      <tr>
+        <td><strong>${esc(b.nome)}</strong></td>
+        <td class="mono">${esc(b.login)}</td>
+        <td class="mono">${esc(String(b.id).slice(0, 8))}…</td>
+        <td>${b.ativa ? '<span class="badge badge-online">Ativa</span>' : '<span class="badge badge-danger">Inativa</span>'}</td>
+        <td class="row-inline">
+          <button type="button" class="btn btn-outline btn-sm btn-toggle-barraca" data-id="${esc(b.id)}" data-ativa="${b.ativa ? "1" : "0"}">
+            ${b.ativa ? "Desativar" : "Ativar"}
+          </button>
+          <button type="button" class="btn btn-outline btn-sm btn-reset-senha" data-id="${esc(b.id)}">
+            Reset Senha
+          </button>
+        </td>
+      </tr>
+    `
+    )
+    .join("");
+}
+
+function preencherSelectBarracasAdmin() {
+  const select = $("admin-select-barraca");
+  if (!state.adminBarracas.length) {
+    select.innerHTML = `<option value="">Nenhuma barraca disponível</option>`;
+    return;
+  }
+  select.innerHTML = state.adminBarracas
+    .map((b) => `<option value="${esc(b.id)}">${esc(b.nome)} (${esc(b.login)})</option>`)
+    .join("");
+}
+
+async function carregarCotasBarracaAdmin() {
+  const barracaId = $("admin-select-barraca").value;
+  if (!barracaId) return;
+  try {
+    const resp = await api.adminListarCotasBarraca(barracaId);
+    state.adminCotas = Array.isArray(resp.data?.cotas) ? resp.data.cotas : [];
+    renderizarCotasAdmin(barracaId);
+  } catch (err) {
+    toast(`Erro ao consultar cotas: ${err.message}`, "error");
+  }
+}
+
+function renderizarCotasAdmin(barracaId) {
+  const tbody = $("tabela-admin-cotas");
+  if (!state.adminCotas.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;">Nenhuma cota ativa alocada para terminais desta barraca.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.adminCotas
+    .map((c) => {
+      const exp = c.expira_em ? new Date(c.expira_em).toLocaleString("pt-BR") : "-";
+      const expirada = c.expira_em && new Date(c.expira_em).getTime() < Date.now();
+      return `
+        <tr>
+          <td class="mono">${esc(c.terminal_id)}</td>
+          <td>${esc(c.item_nome || c.item_id)}</td>
+          <td><strong>${Number(c.quantidade_alocada)}</strong></td>
+          <td>${esc(exp)} ${expirada ? '<span class="badge badge-danger">Expirada</span>' : ""}</td>
+          <td>
+            <button type="button" class="btn btn-danger btn-sm btn-revogar-cota" data-barraca="${esc(barracaId)}" data-terminal="${esc(c.terminal_id)}">
+              ⚠️ Revogar Cota Presa
+            </button>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+/* --- Eventos --- */
+function bindEventos() {
+  $("btn-toggle-offline").addEventListener("click", async () => {
+    state.modoOfflineForcado = !state.modoOfflineForcado;
+    await setSessaoValor("modo_offline_forcado", state.modoOfflineForcado);
+    configurarClienteApi({ modoOfflineForcado: state.modoOfflineForcado });
+    atualizarBarraStatus();
+    if (!isOffline() && state.auth?.role === "BARRACA") {
+      sincronizarFilaAgora({ silencioso: true });
+    }
+  });
+
+  window.addEventListener("online", () => {
+    atualizarBarraStatus();
+    toast("Conexão restaurada! Verificando fila de sincronização...", "info");
+    if (state.auth?.role === "BARRACA" && !state.modoOfflineForcado) {
+      sincronizarFilaAgora({ silencioso: true });
+    }
+  });
+
+  window.addEventListener("offline", () => {
+    atualizarBarraStatus();
+    toast("Sem internet — operando em Modo Avião com cota local.", "warning");
+  });
+
+  $("btn-salvar-api-url").addEventListener("click", async () => {
+    const salva = await setApiBaseUrl($("input-api-url").value);
+    $("input-api-url").value = salva;
+    toast(`URL da API salva: ${salva}`, "success");
+  });
+
+  $("btn-testar-health").addEventListener("click", async () => {
+    await setApiBaseUrl($("input-api-url").value);
+    const statusEl = $("status-health");
+    statusEl.textContent = "Testando /health...";
+    try {
+      const resp = await api.checkHealth();
+      statusEl.textContent = `✅ /health OK (HTTP ${resp.status})`;
+    } catch (err) {
+      statusEl.textContent = `❌ Falha: ${err.message}`;
+    }
+  });
+
+  $("chk-modo-demo").addEventListener("change", async (e) => {
+    state.modoDemoLocal = e.target.checked;
+    await setSessaoValor("modo_demo_local", state.modoDemoLocal);
+    configurarClienteApi({ modoDemoLocal: state.modoDemoLocal });
+  });
+
+  $("form-login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const login = $("login-usuario").value.trim();
+    const senha = $("login-senha").value;
+    if (!state.modoDemoLocal) {
+      await setApiBaseUrl($("input-api-url").value);
+    }
+
+    try {
+      const resp = await api.login(login, senha);
+      const data = resp.data;
+      state.auth = {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token || null,
+        role: data.role,
+        barraca_id: data.barraca_id || null,
+        nome_barraca: data.nome_barraca || data.nome || login,
+        login,
+      };
+      await setSessaoValor("auth", state.auth);
+      configurarClienteApi({ token: state.auth.access_token, terminalId: state.terminalId });
+
+      if (state.auth.role === "ADMIN") {
+        await carregarBarracasAdmin();
+      } else {
+        await sincronizarCatalogoECotasOnline();
+      }
+      renderizarTelas();
+      toast(`Bem-vindo(a), ${state.auth.nome_barraca}!`, "success");
+    } catch (err) {
+      toast(`Falha no login: ${err.message}`, "error");
+    }
+  });
+
+  $("btn-sair").addEventListener("click", async () => {
+    await limparSessaoAuth();
+    state.auth = null;
+    state.catalogo = [];
+    state.carrinho.clear();
+    configurarClienteApi({ token: null });
+    renderizarTelas();
+  });
+
+  $("btn-atualizar-catalogo").addEventListener("click", async () => {
+    try {
+      await sincronizarCatalogoECotasOnline();
+      toast("Catálogo e cotas sincronizados com o servidor.", "success");
+    } catch (err) {
+      toast(`Erro ao atualizar catálogo: ${err.message}`, "error");
+    }
+  });
+
+  $("pdv-catalogo").addEventListener("click", (e) => {
+    const btn = e.target.closest(".btn-add-item");
+    if (!btn) return;
+    const itemId = btn.dataset.itemId;
+    const item = state.catalogo.find((i) => i.item_id === itemId);
+    if (!item) return;
+
+    const atual = state.carrinho.get(itemId);
+    const qtdAtual = atual ? atual.quantidade : 0;
+    if (qtdAtual >= Number(item.cota_local_disponivel || 0)) {
+      toast("Limite da cota local atingido para este item.", "warning");
+      return;
+    }
+    state.carrinho.set(itemId, {
+      item_id: item.item_id,
+      nome: item.nome,
+      preco: Number(item.preco),
+      quantidade: qtdAtual + 1,
+    });
+    renderizarCatalogo();
+    renderizarCarrinho();
+  });
+
+  $("pdv-carrinho").addEventListener("click", (e) => {
+    const btn = e.target.closest(".btn-rem-item");
+    if (!btn) return;
+    const itemId = btn.dataset.itemId;
+    const atual = state.carrinho.get(itemId);
+    if (!atual) return;
+    if (atual.quantidade <= 1) {
+      state.carrinho.delete(itemId);
+    } else {
+      atual.quantidade -= 1;
+    }
+    renderizarCatalogo();
+    renderizarCarrinho();
+  });
+
+  $("btn-limpar-carrinho").addEventListener("click", () => {
+    state.carrinho.clear();
+    renderizarCatalogo();
+    renderizarCarrinho();
+  });
+
+  $("btn-confirmar-venda").addEventListener("click", confirmarVendaLocal);
+  $("btn-sincronizar-agora").addEventListener("click", () => sincronizarFilaAgora({ silencioso: false }));
+  $("btn-limpar-sincronizadas").addEventListener("click", async () => {
+    await limparVendasSincronizadas();
+    state.filaVendas = await listarFilaVendas();
+    renderizarFilaSync();
+    atualizarBarraStatus();
+  });
+
+  $("btn-abrir-modal-cota").addEventListener("click", abrirModalPuxarCota);
+  $("btn-fechar-modal-cota").addEventListener("click", fecharModalCota);
+  $("btn-cancelar-modal-cota").addEventListener("click", fecharModalCota);
+  $("btn-confirmar-alocar-cota").addEventListener("click", confirmarAlocarCota);
+  $("btn-devolver-cota").addEventListener("click", devolverCotaRestante);
+
+  // ADMIN Tabs
+  $("tab-admin-barracas").addEventListener("click", () => {
+    $("tab-admin-barracas").classList.add("active");
+    $("tab-admin-escrow").classList.remove("active");
+    $("admin-pane-barracas").classList.remove("hidden");
+    $("admin-pane-escrow").classList.add("hidden");
+  });
+
+  $("tab-admin-escrow").addEventListener("click", () => {
+    $("tab-admin-escrow").classList.add("active");
+    $("tab-admin-barracas").classList.remove("active");
+    $("admin-pane-escrow").classList.remove("hidden");
+    $("admin-pane-barracas").classList.add("hidden");
+    carregarCotasBarracaAdmin();
+  });
+
+  $("btn-admin-recarregar-barracas").addEventListener("click", carregarBarracasAdmin);
+
+  $("form-criar-barraca").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api.adminCriarBarraca({
+        nome: $("admin-nova-barraca-nome").value.trim(),
+        login: $("admin-nova-barraca-login").value.trim(),
+        senha: $("admin-nova-barraca-senha").value,
+      });
+      $("form-criar-barraca").reset();
+      await carregarBarracasAdmin();
+      toast("Barraca criada com sucesso!", "success");
+    } catch (err) {
+      toast(`Erro ao criar barraca: ${err.message}`, "error");
+    }
+  });
+
+  $("tabela-admin-barracas").addEventListener("click", async (e) => {
+    const btnToggle = e.target.closest(".btn-toggle-barraca");
+    if (btnToggle) {
+      const novaAtiva = btnToggle.dataset.ativa !== "1";
+      try {
+        await api.adminAlterarStatusBarraca(btnToggle.dataset.id, novaAtiva);
+        await carregarBarracasAdmin();
+        toast("Status da barraca atualizado.", "success");
+      } catch (err) {
+        toast(`Erro ao alterar status: ${err.message}`, "error");
+      }
+      return;
+    }
+
+    const btnReset = e.target.closest(".btn-reset-senha");
+    if (btnReset) {
+      const novaSenha = window.prompt("Informe a nova senha compartilhada para esta barraca:");
+      if (!novaSenha) return;
+      try {
+        await api.adminResetarSenhaBarraca(btnReset.dataset.id, novaSenha);
+        toast("Senha redefinida com sucesso!", "success");
+      } catch (err) {
+        toast(`Erro ao redefinir senha: ${err.message}`, "error");
+      }
+    }
+  });
+
+  $("btn-admin-buscar-cotas").addEventListener("click", carregarCotasBarracaAdmin);
+
+  $("tabela-admin-cotas").addEventListener("click", async (e) => {
+    const btn = e.target.closest(".btn-revogar-cota");
+    if (!btn) return;
+    if (!window.confirm(`Revogar todas as cotas presas do terminal ${btn.dataset.terminal}?`)) return;
+    try {
+      await api.adminRevogarCotaTerminal(btn.dataset.barraca, btn.dataset.terminal);
+      await carregarCotasBarracaAdmin();
+      toast("Cota presa revogada e devolvida à barraca!", "success");
+    } catch (err) {
+      toast(`Erro ao revogar cota: ${err.message}`, "error");
+    }
+  });
+}
+
+async function inicializar() {
+  registrarServiceWorker();
+  state.terminalId = await obterOuCriarTerminalId();
+  state.modoOfflineForcado = Boolean(await getSessaoValor("modo_offline_forcado", false));
+  state.modoDemoLocal = Boolean(await getSessaoValor("modo_demo_local", false));
+  state.auth = await getSessaoValor("auth", null);
+  state.catalogo = await listarCatalogoCotas();
+  state.filaVendas = await listarFilaVendas();
+
+  $("input-api-url").value = await getApiBaseUrl();
+  $("chk-modo-demo").checked = state.modoDemoLocal;
+
+  configurarClienteApi({
+    modoOfflineForcado: state.modoOfflineForcado,
+    modoDemoLocal: state.modoDemoLocal,
+    token: state.auth?.access_token || null,
+    terminalId: state.terminalId,
+  });
+
+  bindEventos();
+  renderizarTelas();
+
+  if (state.auth && !isOffline()) {
+    if (state.auth.role === "ADMIN") {
+      carregarBarracasAdmin();
+    } else {
+      sincronizarCatalogoECotasOnline().catch(() => {});
+    }
+  }
+}
+
+inicializar();
