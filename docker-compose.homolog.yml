@@ -34,6 +34,14 @@ services:
       - "127.0.0.1:50051:50051" # gRPC — usado pela suíte de integração na máquina
       - "127.0.0.1:8002:8002" # health do estoque — diagnóstico
 
+  # Autenticação: pública porque o API Gateway (#15) encaminha /auth e /auth/*
+  # para :8001. É a segunda porta aberta no Security Group (§3.2) — o restante
+  # da stack segue em loopback.
+  servico-autenticacao:
+    restart: unless-stopped
+    ports: !override
+      - "0.0.0.0:8001:8001"
+
   postgres:
     restart: unless-stopped
     ports: !override
