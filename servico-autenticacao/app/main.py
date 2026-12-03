@@ -1,0 +1,62 @@
+"""Entrypoint da aplicação FastAPI — servico-autenticacao."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.config import settings
+from app.db import dispose_engine
+from app.routers import admin, auth
+from app.telemetry import CorrelationMiddleware, configurar_logging
+
+configurar_logging(settings.log_level)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Inicializa e encerra os recursos compartilhados (pool do banco)."""
+    logger.info("Iniciando servico-autenticacao...")
+    yield
+    logger.info("Encerrando servico-autenticacao...")
+    await dispose_engine()
+
+
+app = FastAPI(
+    title="CaixaNaMão — Serviço de Autenticação",
+    description=(
+        "Autenticação com JWT (RBAC ADMIN/BARRACA), multi-tenancy por barraca "
+        "e gestão de credenciais pelo login mestre."
+    ),
+    version="0.1.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    lifespan=lifespan,
+)
+
+app.add_middleware(CorrelationMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Correlation-ID",
+        "X-Request-ID",
+    ],
+    expose_headers=["X-Correlation-ID", "X-Request-ID"],
+)
+
+app.include_router(auth.router)
+app.include_router(admin.router)
+
+
+@app.get("/health", tags=["health"], summary="Health check")
+async def health() -> dict[str, str]:
+    return {"status": "ok", "service": "servico-autenticacao"}
