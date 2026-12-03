@@ -60,7 +60,7 @@ O `docker-compose.homolog.yml` faz uso da diretiva `!override` (disponível no D
 > - o **IP público muda a cada novo provisionamento** — nenhum endereço visto em prints, no corpo de PRs ou em mensagens da equipe deve ser tratado como fixo;
 > - **sempre confira o novo IP no painel da AWS** (EC2 → Instâncias → *Public IPv4 address*) **antes** de rodar o `curl`, abrir o Swagger ou mexer no Security Group;
 > - o deploy é refeito do zero a cada sessão: instância, Security Group, Swap (§4.3) e `bash scripts/deploy.sh`;
-> - se precisar de um endereço estável durante a apresentação, provisione a instância com antecedência e mantenha a sessão aberta — ou utilize o DNS dinâmico configurado no projeto (**`caixanamao.duckdns.org`** via `scripts/duckdns_update.sh`), que sincroniza automaticamente o IP da máquina com o DuckDNS.
+> - se precisar de um endereço estável durante a apresentação, provisione a instância com antecedência e mantenha a sessão aberta — associe um **Elastic IP** (quando a conta do laboratório permitir) ou utilize o DNS dinâmico via DuckDNS (**`caixanamao.duckdns.org`**), configurado na §5.3. Note que o DuckDNS opera com **TTL de 60 segundos**: um `curl` executado imediatamente após atualizar o registro ainda pode resolver temporariamente o IP antigo até o cache expirar.
 
 ### 3.2 Regras de Firewall (Security Group)
 Crie um Security Group denominado `caixanamao-homolog-sg` contendo as seguintes regras de entrada (*Inbound Rules*):
@@ -142,6 +142,22 @@ bash scripts/deploy.sh
   bash scripts/deploy.sh --down
   ```
 
+### 5.3 DNS Dinâmico Automático via DuckDNS (Opcional)
+Como o IP público da instância EC2 no AWS Academy Sandbox muda a cada sessão, o projeto disponibiliza [`scripts/duckdns_update.sh`](../scripts/duckdns_update.sh) e o instalador [`scripts/setup_duckdns.sh`](../scripts/setup_duckdns.sh):
+
+1. **Defina o segredo apenas no `.env` local (nunca versionado):**
+   Gere/rotacione seu token no painel do `duckdns.org` e adicione ao `.env` na raiz do repositório:
+   ```dotenv
+   DUCKDNS_DOMAIN=caixanamao
+   DUCKDNS_TOKEN=<SEU-TOKEN-DUCKDNS>
+   ```
+2. **Instale o agendamento automático no `crontab` (`@reboot` e a cada 5 minutos):**
+   ```bash
+   bash scripts/setup_duckdns.sh
+   ```
+   *(Para remover as entradas do `crontab` futuramente: `bash scripts/setup_duckdns.sh --remove`.)*
+3. **Atenção ao TTL:** O DuckDNS utiliza **TTL de 60 segundos**. Após uma troca de IP da instância, aguarde até 1 minuto caso o cliente ainda resolva o endereço anterior.
+
 ---
 
 ## 6. Roteiro de Validação e Evidências
@@ -151,13 +167,16 @@ Após o término da execução do script, realize os testes para comprovar a con
 ### 6.1 Teste 1: Verificação Externa de Borda (Máquina Local)
 Da sua estação de trabalho (fora da AWS):
 ```bash
-# Deve retornar HTTP 200 com status "healthy"
-curl http://<IP-PUBLICO-EC2>:8000/health
+# Se estiver usando DuckDNS, confirme que o hostname aponta para o IP atual da EC2:
+dig +short caixanamao.duckdns.org
+
+# Deve retornar HTTP 200 com status "ok"
+curl http://<EC2_HOST>:8000/health
 ```
 
 No seu navegador web:
-* Acesse: `http://<IP-PUBLICO-EC2>:8000/docs`
-* **Evidência:** Capture um print da tela do navegador com a documentação interativa Swagger/OpenAPI carregada a partir do IP público da EC2.
+* Acesse: `http://<EC2_HOST>:8000/docs` (substituindo `<EC2_HOST>` por `caixanamao.duckdns.org` ou pelo IP público atual da EC2)
+* **Evidência:** Capture um print da tela do navegador com a documentação interativa Swagger/OpenAPI carregada a partir do endereço público da EC2.
 
 ### 6.2 Teste 2: Execução da Suíte de Integração (Na EC2)
 Dentro da própria instância EC2 conectada via SSH:

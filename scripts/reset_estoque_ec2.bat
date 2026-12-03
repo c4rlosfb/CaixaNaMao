@@ -18,14 +18,14 @@ if not exist "%KEY_PATH%" (
     exit /b 1
 )
 
-set "EC2_IP=%~1"
-if "%EC2_IP%"=="" set "EC2_IP=caixanamao.duckdns.org"
+if not "%~1"=="" set "EC2_HOST=%~1"
+if "%EC2_HOST%"=="" set "EC2_HOST=caixanamao.duckdns.org"
 set "EC2_USER=ubuntu"
 
-echo Conectando na AWS EC2 (%EC2_IP%) e restaurando saldos do estoque...
+echo Conectando na AWS EC2 (%EC2_HOST%) e restaurando saldos do estoque...
 echo.
 
-ssh -i "%KEY_PATH%" -o StrictHostKeyChecking=no %EC2_USER%@%EC2_IP% "cd ~/CaixaNaMao && bash scripts/reset_estoque.sh"
+ssh -i "%KEY_PATH%" -o StrictHostKeyChecking=no %EC2_USER%@%EC2_HOST% "cd ~/CaixaNaMao && bash scripts/reset_estoque.sh"
 
 echo.
 pause
