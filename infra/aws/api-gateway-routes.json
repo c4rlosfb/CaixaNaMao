@@ -1,0 +1,49 @@
+{
+  "apiName": "caixanamao-http-api",
+  "protocolType": "HTTP",
+  "stage": {
+    "name": "$default",
+    "autoDeploy": true,
+    "defaultRouteSettings": {
+      "throttlingRateLimit": 20,
+      "throttlingBurstLimit": 40
+    }
+  },
+  "corsConfiguration": {
+    "allowMethods": ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    "allowHeaders": [
+      "Authorization",
+      "Content-Type",
+      "X-Correlation-ID",
+      "X-Request-ID",
+      "Idempotency-Key",
+      "X-Terminal-ID"
+    ],
+    "exposeHeaders": ["X-Correlation-ID", "X-Request-ID"],
+    "maxAge": 3600
+  },
+  "integrations": [
+    {
+      "name": "servico-autenticacao",
+      "targetPort": 8001,
+      "type": "HTTP_PROXY",
+      "payloadFormatVersion": "1.0",
+      "routes": ["ANY /auth", "ANY /auth/{proxy+}"]
+    },
+    {
+      "name": "servico-pedidos",
+      "targetPort": 8000,
+      "type": "HTTP_PROXY",
+      "payloadFormatVersion": "1.0",
+      "routes": [
+        "ANY /pedidos",
+        "ANY /pedidos/{proxy+}",
+        "ANY /produtos",
+        "ANY /produtos/{proxy+}",
+        "ANY /estoque/cotas/{proxy+}",
+        "ANY /admin/{proxy+}",
+        "GET /health"
+      ]
+    }
+  ]
+}
