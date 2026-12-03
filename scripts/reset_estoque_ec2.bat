@@ -18,7 +18,7 @@ if not exist "%KEY_PATH%" (
     exit /b 1
 )
 
-if not "%~1"=="" set "EC2_HOST=%~1"
+set "EC2_HOST=%~1"
 if "%EC2_HOST%"=="" set "EC2_HOST=caixanamao.duckdns.org"
 set "EC2_USER=ubuntu"
 

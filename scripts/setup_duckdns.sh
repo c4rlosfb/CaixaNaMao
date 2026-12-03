@@ -33,6 +33,28 @@ for arg in "$@"; do
     esac
 done
 
+ler_chave_env() {
+    local chave="$1"
+    local arquivo="$2"
+    [ -f "$arquivo" ] || return 0
+    awk -v k="$chave" '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        {
+            sub(/\r$/, "", $0)
+            idx = index($0, "=")
+            if (idx > 0 && substr($0, 1, idx - 1) == k) {
+                val = substr($0, idx + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+                if ((val ~ /^".*"$/) || (val ~ /^\x27.*\x27$/)) {
+                    val = substr(val, 2, length(val) - 2)
+                }
+                print val
+                exit
+            }
+        }
+    ' "$arquivo"
+}
+
 if ! command -v crontab >/dev/null 2>&1; then
     echo "ERRO: comando 'crontab' não encontrado neste ambiente." >&2
     exit 1
@@ -59,8 +81,9 @@ if [ ! -f "${RAIZ}/.env" ]; then
     exit 1
 fi
 
-if ! grep -q '^DUCKDNS_TOKEN=.\+' "${RAIZ}/.env"; then
-    echo "ERRO: DUCKDNS_TOKEN não está preenchido em ${RAIZ}/.env." >&2
+TOKEN_EFETIVO="${DUCKDNS_TOKEN:-$(ler_chave_env "DUCKDNS_TOKEN" "${RAIZ}/.env")}"
+if [ -z "$TOKEN_EFETIVO" ]; then
+    echo "ERRO: DUCKDNS_TOKEN não está preenchido (ou está vazio) em ${RAIZ}/.env." >&2
     exit 1
 fi
 
