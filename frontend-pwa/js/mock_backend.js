@@ -90,6 +90,24 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
 
   const user = decodificarTokenFake(token);
 
+  if (method === "GET" && path === "/auth/me") {
+    const barraca = user.barraca_id ? estado.barracas.find((b) => b.id === user.barraca_id) : null;
+    return {
+      status: 200,
+      correlationId: cid,
+      data: {
+        id: user.sub,
+        nome: user.nome,
+        login: user.login,
+        role: user.role,
+        ativo: true,
+        barraca_id: user.barraca_id || null,
+        barraca_nome: barraca ? barraca.nome : null,
+        barraca_ativa: barraca ? barraca.ativa : null,
+      },
+    };
+  }
+
   if (method === "GET" && path === "/produtos") {
     const itens = estado.itens.filter((i) => i.barraca_id === user.barraca_id);
     return { status: 200, correlationId: cid, data: itens };
@@ -224,7 +242,7 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   if (method === "POST" && matchReset) {
     const barraca = estado.barracas.find((b) => b.id === matchReset[1]);
     if (!barraca) throw { status: 404, message: "Barraca nao encontrada." };
-    barraca.senha = body.nova_senha;
+    barraca.senha = body.senha_nova || body.nova_senha;
     salvarEstado(estado);
     return { status: 200, correlationId: cid, data: { status: "ok" } };
   }

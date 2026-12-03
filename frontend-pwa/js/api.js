@@ -48,7 +48,7 @@ async function request(method, path, body = null, { idempotencyKey = null, requi
   if (estadoRede.token) {
     headers["Authorization"] = `Bearer ${estadoRede.token}`;
   }
-  if (estadoRede.terminalId) {
+  if (estadoRede.terminalId && !path.startsWith("/auth")) {
     headers["X-Terminal-ID"] = estadoRede.terminalId;
   }
   if (idempotencyKey) {
@@ -98,8 +98,8 @@ export const api = {
   adminCriarBarraca: (payload) => request("POST", "/auth/admin/barracas", payload),
   adminAlterarStatusBarraca: (barracaId, ativa) =>
     request("PATCH", `/auth/admin/barracas/${barracaId}/status`, { ativa }),
-  adminResetarSenhaBarraca: (barracaId, novaSenha) =>
-    request("POST", `/auth/admin/barracas/${barracaId}/reset-senha`, { nova_senha: novaSenha }),
+  adminResetarSenhaBarraca: (barracaId, senhaNova) =>
+    request("POST", `/auth/admin/barracas/${barracaId}/reset-senha`, { senha_nova: senhaNova }),
   adminListarCotasBarraca: (barracaId) => request("GET", `/admin/barracas/${barracaId}/cotas`),
   adminRevogarCotaTerminal: (barracaId, terminalId) =>
     request("POST", `/admin/barracas/${barracaId}/cotas/${terminalId}/revogar`, {}),

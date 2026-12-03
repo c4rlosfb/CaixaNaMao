@@ -584,16 +584,27 @@ function bindEventos() {
     try {
       const resp = await api.login(login, senha);
       const data = resp.data;
+      configurarClienteApi({ token: data.access_token, terminalId: state.terminalId });
+
+      let nomeBarraca = data.nome_barraca || data.nome || "";
+      if (!nomeBarraca && data.role === "BARRACA") {
+        try {
+          const meResp = await api.getMe();
+          nomeBarraca = meResp.data?.barraca_nome || meResp.data?.nome || login;
+        } catch {
+          nomeBarraca = login;
+        }
+      }
+
       state.auth = {
         access_token: data.access_token,
         refresh_token: data.refresh_token || null,
         role: data.role,
         barraca_id: data.barraca_id || null,
-        nome_barraca: data.nome_barraca || data.nome || login,
+        nome_barraca: nomeBarraca || (data.role === "ADMIN" ? "Login Mestre (ADMIN)" : login),
         login,
       };
       await setSessaoValor("auth", state.auth);
-      configurarClienteApi({ token: state.auth.access_token, terminalId: state.terminalId });
 
       if (state.auth.role === "ADMIN") {
         await carregarBarracasAdmin();
@@ -704,11 +715,16 @@ function bindEventos() {
 
   $("form-criar-barraca").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const senha = $("admin-nova-barraca-senha").value;
+    if (senha.length < 8) {
+      toast("A senha inicial da barraca deve ter pelo menos 8 caracteres.", "warning");
+      return;
+    }
     try {
       await api.adminCriarBarraca({
         nome: $("admin-nova-barraca-nome").value.trim(),
         login: $("admin-nova-barraca-login").value.trim(),
-        senha: $("admin-nova-barraca-senha").value,
+        senha,
       });
       $("form-criar-barraca").reset();
       await carregarBarracasAdmin();
@@ -734,8 +750,12 @@ function bindEventos() {
 
     const btnReset = e.target.closest(".btn-reset-senha");
     if (btnReset) {
-      const novaSenha = window.prompt("Informe a nova senha compartilhada para esta barraca:");
+      const novaSenha = window.prompt("Informe a nova senha compartilhada (mínimo 8 caracteres):");
       if (!novaSenha) return;
+      if (novaSenha.length < 8) {
+        toast("A nova senha deve ter pelo menos 8 caracteres.", "warning");
+        return;
+      }
       try {
         await api.adminResetarSenhaBarraca(btnReset.dataset.id, novaSenha);
         toast("Senha redefinida com sucesso!", "success");
