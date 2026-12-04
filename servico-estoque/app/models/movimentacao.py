@@ -28,9 +28,11 @@ class Movimentacao(Base):
             "pedido_id", "item_id", "tipo", name="uq_movimentacoes_pedido_item_tipo"
         ),
         Index("ix_movimentacoes_item_id", "item_id"),
+        Index("ix_movimentacoes_barraca_id", "barraca_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    barraca_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     item_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("itens.id", ondelete="CASCADE"),

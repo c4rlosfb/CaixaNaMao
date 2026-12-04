@@ -23,7 +23,7 @@ services:
     command:
       - sh
       - -c
-      - 'if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1'
+      - 'set -e; if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1'
     environment:
       # Em homologação (porta 8000 pública), desabilita emissão de dev-tokens e reestoque demo por padrão.
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-false}
@@ -50,21 +50,24 @@ services:
     command:
       - sh
       - -c
-      - 'if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; if [ "$${RUN_SEED_AUTH:-true}" != "false" ]; then python -m app.seed; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1'
+      - 'set -e; if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; if [ "$${RUN_SEED_AUTH:-true}" != "false" ]; then python -m app.seed; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1'
     ports: !override
       - "0.0.0.0:8001:8001"
 
-  # PWA estático em nginx:alpine (~5-10 MB RAM, zero Node.js em runtime — ADR-010)
+  # PWA estático em nginx:alpine (~5-10 MB RAM, zero Node.js em runtime — ADR-010).
+  # Publicado apenas em loopback (127.0.0.1:8081) para evitar exposição HTTP pura
+  # à internet e não colidir com edge-tls (8080/8443) do docker-compose.tls.yml (#18).
   frontend-pwa:
     restart: unless-stopped
     mem_limit: 32m
     ports: !override
-      - "0.0.0.0:8080:80"
+      - "127.0.0.1:8081:80"
 
   postgres:
     restart: unless-stopped
     mem_limit: 256m
-    # Preserva todas as flags de replicação física (ADR-007) e aplica tuning leve para t3.micro
+    # Preserva todas as flags de replicação física (ADR-007 / docs/replicacao-postgres.md)
+    # e aplica tuning leve de memória para a t3.micro
     command:
       - postgres
       - -c
@@ -74,9 +77,9 @@ services:
       - -c
       - max_replication_slots=10
       - -c
-      - wal_keep_size=256MB
+      - wal_keep_size=512MB
       - -c
-      - max_slot_wal_keep_size=1GB
+      - max_slot_wal_keep_size=2GB
       - -c
       - hot_standby=on
       - -c
@@ -110,7 +113,9 @@ services:
   redis:
     restart: unless-stopped
     mem_limit: 64m
-    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "allkeys-lru"]
+    # ADR-004: Redis armazena locks distribuídos (lock:estoque:*). Nunca usar eviction
+    # LRU; `noeviction` garante fail-closed sob pressão de memória sem despejar locks ativos.
+    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "noeviction"]
     ports: !override
       - "127.0.0.1:6379:6379"
 

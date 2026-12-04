@@ -9,7 +9,7 @@
 # =============================================================================
 
 # --- Estágio 1: seleção e validação dos artefatos estáticos ---
-FROM alpine:3.20 AS assets
+FROM alpine:3.21 AS assets
 
 WORKDIR /dist
 
@@ -30,7 +30,7 @@ RUN test -f /dist/index.html \
     && test -f /dist/icons/icon-512.svg
 
 # --- Estágio 2: servidor estático mínimo (zero Node.js) ---
-FROM nginx:1.27-alpine AS final
+FROM nginx:stable-alpine AS final
 
 # Remove assets padrão do Nginx e aplica configuração dedicada para PWA
 RUN rm -rf /usr/share/nginx/html/*

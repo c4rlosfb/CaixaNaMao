@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 # Importa todos os modelos para que o autogenerate funcione
+import app.models.cota_terminal  # noqa: F401
 import app.models.item
 import app.models.movimentacao  # noqa: F401
 from app.config import settings

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Integer, Numeric, String, Text, Uuid, func
+from sqlalchemy import CheckConstraint, Index, Integer, Numeric, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TIMESTAMP
 
@@ -21,11 +21,20 @@ class Item(Base):
       * `quantidade_reservada  >= 0`
       * reserva: disponível -= q, reservada += q
       * liberação: disponível += q, reservada -= q
+
+    Multi-tenancy (ADR-008 / issue #50): cada item pertence a uma `barraca_id`;
+    toda leitura/escrita do repositório filtra pelo tenant.
     """
 
     __tablename__ = "itens"
+    __table_args__ = (
+        CheckConstraint("quantidade_disponivel >= 0", name="ck_itens_disponivel_nao_negativo"),
+        CheckConstraint("quantidade_reservada >= 0", name="ck_itens_reservada_nao_negativa"),
+        Index("idx_itens_barraca_id", "barraca_id", "id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    barraca_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     nome: Mapped[str] = mapped_column(String(120), nullable=False)
     descricao: Mapped[str | None] = mapped_column(Text, nullable=True)
     preco: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0.00"))

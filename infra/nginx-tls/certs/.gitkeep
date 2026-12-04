@@ -1,0 +1,2 @@
+# Certificados TLS de homologação (autoassinados/mkcert) são gerados aqui por
+# scripts/gerar_certificado_tls.sh e NÃO são versionados (ver .gitignore).

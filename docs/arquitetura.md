@@ -219,15 +219,34 @@ service EstoqueService {
 > posse antes do `COMMIT`, cenários de falha e limitações conhecidas:
 > [`docs/consistencia-exclusao-mutua.md`](consistencia-exclusao-mutua.md).
 
-**Modelo de dados (`estoque_db`):**
+**Modelo de dados (`estoque_db` — migrations Alembic `0001` + `0002`):**
 
 ```
-itens (id UUID PK, nome TEXT, descricao TEXT, preco NUMERIC,
-       quantidade_disponivel INT, quantidade_reservada INT,
+itens (id UUID PK, barraca_id UUID NOT NULL, nome TEXT, descricao TEXT, preco NUMERIC,
+       quantidade_disponivel INT CHECK >= 0, quantidade_reservada INT CHECK >= 0,
        atualizado_em TIMESTAMPTZ)
-movimentacoes (id UUID PK, item_id UUID FK, tipo TEXT,
-               quantidade INT, pedido_id UUID, criado_em TIMESTAMPTZ)
+       índice idx_itens_barraca_id (barraca_id, id)
+
+movimentacoes (id UUID PK, barraca_id UUID NOT NULL, item_id UUID FK -> itens(id),
+               tipo TEXT, quantidade INT, pedido_id UUID, criado_em TIMESTAMPTZ)
+               UNIQUE (pedido_id, item_id, tipo)   -- idempotência do ledger
+               índice ix_movimentacoes_barraca_id (barraca_id)
+
+cotas_terminais (id UUID PK, barraca_id UUID NOT NULL,
+                 item_id UUID FK -> itens(id), terminal_id UUID NOT NULL,
+                 quantidade_alocada INT NOT NULL CHECK >= 0,
+                 expira_em TIMESTAMPTZ NOT NULL,
+                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())
+                 UNIQUE (barraca_id, item_id, terminal_id)  -- UPSERT de cota
+                 índice ix_cotas_terminais_barraca_terminal (barraca_id, terminal_id)
+                 índice ix_cotas_terminais_expira_em (expira_em)
 ```
+
+> Multi-tenancy (ADR-008 / issue #50): `barraca_id` é obrigatório em `itens` e
+> `movimentacoes`; toda query do repositório filtra pelo tenant. `cotas_terminais`
+> implementa o escrow local por terminal do ADR-009 (issue #51 consome a tabela).
+> As migrations rodam no startup do container (`RUN_MIGRATIONS=true`) e são
+> replicadas via WAL streaming para a `postgres-replica` (ADR-007).
 
 ---
 
@@ -345,7 +364,7 @@ Terminal                servico-pedidos           servico-autenticacao
 - `POST /auth/validate` reservado para introspecção/revogação futura (Sprint 4+)
 - Stateless: nenhum estado de sessão no `servico-pedidos`
 
-> **Nota de infraestrutura:** Não existe API Gateway até a Sprint 4 (#15). Clientes acessam diretamente `:8001` para autenticação e `:8000` para pedidos.
+> **Nota de infraestrutura:** o API Gateway HTTP API **HTTPS** foi entregue na Sprint 4 (#15 — ver `docs/api-gateway-aws.md`) e expõe `/auth` e as rotas de pedidos em `https://<api-id>.execute-api.us-east-1.amazonaws.com`. Alternativamente, a **borda Nginx TLS** (§7.3) serve o PWA e as APIs na mesma origem `https://<host>:8443`, sem depender do API Gateway.
 
 ---
 
@@ -373,6 +392,22 @@ servico-estoque       → portas 8002 (HTTP) e 50051 (gRPC)
 
 Variáveis sensíveis (senhas, segredos JWT) são injetadas via arquivo `.env`
 **não versionado** (listado no `.gitignore`).
+
+### 7.3 Borda HTTPS e Contexto Seguro do PWA (Sprint 4 — Issue #18)
+
+| Camada | Terminação TLS | Como |
+| :--- | :--- | :--- |
+| APIs em nuvem | AWS API Gateway (HTTP API) | TLS gerenciado `*.execute-api.us-east-1.amazonaws.com`; CORS e throttling no stage (`docs/api-gateway-aws.md`) |
+| PWA + APIs autocontidas | Nginx Alpine (`docker-compose.tls.yml`) | TLS 1.2/1.3 na porta 8443, redirect 301 na 8080, HSTS/nosniff/DENY; backends recolhidos para `127.0.0.1` |
+
+Requisitos atendidos:
+
+- **Contexto Seguro:** o PWA é servido por HTTPS — `window.isSecureContext === true` e o Service Worker registra fora de `localhost` (ADR-009);
+- **Sem Mixed Content:** página e API compartilham a origem `https://<host>:8443`; o cliente (`frontend-pwa/js/db.js`) usa a própria origem quando a página é HTTPS;
+- **Criptografia em trânsito:** TLS ≥ 1.2 (1.3 quando o cliente oferece) para login/JWT, cotas e lote de sincronização offline;
+- **Certificados:** autoassinado/`mkcert` em homologação (`scripts/gerar_certificado_tls.sh`, pasta gitignored) e TLS gerenciado em nuvem; o IP efêmero do AWS Academy inviabiliza Let's Encrypt direto na instância.
+
+Procedimento operacional e evidências: [`docs/deploy-aws.md`](./deploy-aws.md) §7.
 
 ---
 

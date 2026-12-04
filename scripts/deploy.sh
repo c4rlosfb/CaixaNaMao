@@ -16,9 +16,14 @@ set -euo pipefail
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$RAIZ"
 
+SERVICOS_DEFINIDO="false"
+if [ -n "${SERVICOS:-}" ]; then
+    SERVICOS_DEFINIDO="true"
+fi
 SERVICOS="${SERVICOS:-postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos frontend-pwa}"
 ESPERA_SEGUNDOS="${ESPERA_SEGUNDOS:-240}"
 CRIAR_SWAP="${CRIAR_SWAP:-false}"
+USAR_TLS="${USAR_TLS:-false}"
 PWA_ORIGIN="${PWA_ORIGIN:-}"
 ACAO="up"
 COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.homolog.yml)
@@ -29,7 +34,8 @@ Uso: bash scripts/deploy.sh [opções]
 
 Opções:
   --down                Derruba a stack de homologação
-  --criar-swap          Cria e ativa /swapfile de 2 GB caso a máquina tenha < 1 GB de Swap
+  --tls                 Ativa a borda Nginx TLS (docker-compose.tls.yml — Issue #18) na porta 8443
+  --criar-swap          Cria e ativa /swapfile de 2 GB caso a máquina tenha < 2 GB de Swap
   --pwa-origin <URL>    Adiciona origem HTTPS do PWA em CORS_ALLOWED_ORIGINS no .env
   -h, --help            Exibe esta ajuda
 EOF
@@ -39,6 +45,10 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --down)
             ACAO="down"
+            shift
+            ;;
+        --tls)
+            USAR_TLS="true"
             shift
             ;;
         --criar-swap)
@@ -65,6 +75,13 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+if [ "$USAR_TLS" = "true" ]; then
+    COMPOSE+=(-f docker-compose.tls.yml)
+    if [ "$SERVICOS_DEFINIDO" = "false" ]; then
+        SERVICOS="postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos edge-tls"
+    fi
+fi
+
 if [ "$ACAO" = "down" ]; then
     echo "==> derrubando a stack de homologação"
     "${COMPOSE[@]}" down
@@ -87,13 +104,13 @@ fi
 echo "==> docker: $(docker --version)"
 echo "==> compose: $(docker compose version --short 2>/dev/null || docker compose version | head -1)"
 
-# --- 2. Verificação de Swap (obrigatório na EC2 t3.micro — ADR-010) --------
+# --- 2. Verificação de Swap (2 GB obrigatório na EC2 t3.micro — ADR-010) ---
 if command -v free >/dev/null 2>&1; then
     SWAP_MB="$(free -m | awk '/^Swap:/ {print $2}')"
     SWAP_MB="${SWAP_MB:-0}"
-    if [ "$SWAP_MB" -lt 1024 ]; then
+    if [ "$SWAP_MB" -lt 1900 ]; then
         if [ "$CRIAR_SWAP" = "true" ]; then
-            echo "==> Swap atual (${SWAP_MB} MB) < 1024 MB; criando /swapfile de 2 GB..."
+            echo "==> Swap atual (${SWAP_MB} MB) < 2 GB; criando /swapfile de 2 GB..."
             SUDO=""
             [ "$(id -u)" -ne 0 ] && SUDO="sudo"
             if [ ! -f /swapfile ]; then
@@ -108,7 +125,7 @@ if command -v free >/dev/null 2>&1; then
             echo "==> Swap ativo: $(free -m | awk '/^Swap:/ {print $2}') MB"
         else
             cat >&2 <<FIM
-[AVISO] Swap detectado: ${SWAP_MB} MB (< 1024 MB).
+[AVISO] Swap detectado: ${SWAP_MB} MB (< 2 GB recomendados).
         Em EC2 t3.micro (1 GB RAM), subir a stack sem 2 GB de Swap pode acionar o OOM Killer.
         Rode novamente com --criar-swap ou siga a seção §4.3 de docs/deploy-aws.md.
 FIM
@@ -172,7 +189,10 @@ verificar_health_todos() {
         curl -fsS http://127.0.0.1:8002/health >/dev/null 2>&1 || return 1
     fi
     if contem_servico "frontend-pwa"; then
-        curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 || return 1
+        curl -fsS http://127.0.0.1:8081/healthz >/dev/null 2>&1 || return 1
+    fi
+    if contem_servico "edge-tls"; then
+        curl -fsS http://127.0.0.1:8080/edge-health >/dev/null 2>&1 || return 1
     fi
     return 0
 }
@@ -209,9 +229,13 @@ echo "==================== CaixaNaMão no ar ===================="
 "${COMPOSE[@]}" ps
 echo
 echo "Endpoints locais/EC2:"
-echo "  Pedidos API   : http://${IP_PUBLICO}:8000/health"
-echo "  Auth API      : http://${IP_PUBLICO}:8001/health"
-echo "  PWA (Nginx)   : http://${IP_PUBLICO}:8080/  (ou túnel SSH localhost:8080)"
+if [ "$USAR_TLS" = "true" ]; then
+    echo "  Borda TLS (PWA+API): https://${IP_PUBLICO}:8443/  (redirect HTTP em :8080)"
+else
+    echo "  Pedidos API   : http://${IP_PUBLICO}:8000/health"
+    echo "  Auth API      : http://${IP_PUBLICO}:8001/health"
+    echo "  PWA (loopback): http://127.0.0.1:8081/  (túnel SSH: ssh -L 8080:127.0.0.1:8081 ubuntu@${IP_PUBLICO})"
+fi
 echo
 echo "Atualizar borda HTTPS do AWS API Gateway (Issue #15):"
 echo "  bash scripts/configurar_api_gateway.sh --ec2-host ${IP_PUBLICO} --pwa-origin https://<seu-pwa>"
