@@ -68,10 +68,12 @@ Crie um Security Group denominado `caixanamao-homolog-sg` contendo as seguintes 
 | Tipo | Protocolo | Intervalo de Portas | Origem | Finalidade |
 | :--- | :---: | :---: | :---: | :--- |
 | **SSH** | TCP | `22` | `Meu IP /32` *(ou `0.0.0.0/0` se IP dinâmico)* | Acesso administrativo seguro via terminal |
-| **Custom TCP** | TCP | `8000` | `0.0.0.0/0` | Acesso à API REST do Serviço de Pedidos |
+| **Custom TCP** | TCP | `8000` | `0.0.0.0/0` | Acesso à API REST do Serviço de Pedidos (e proxy do API Gateway) |
+| **Custom TCP** | TCP | `8001` | `0.0.0.0/0` | Acesso ao Serviço de Autenticação via AWS API Gateway (Sprint 4) |
 
 > [!IMPORTANT]
-> Nenhuma outra porta (como `5432`, `6379` ou `50051`) deve constar nas regras de entrada do Security Group.
+> Nenhuma outra porta (como `5432`, `5433`, `6379` ou `50051`) deve constar nas regras de entrada do Security Group.
+> Para expor ambas as APIs em HTTPS único para o PWA Offline-First, consulte [`docs/api-gateway-aws.md`](./api-gateway-aws.md) e execute `scripts/configurar_api_gateway.sh`.
 
 ---
 
@@ -223,4 +225,4 @@ Para evitar consumo desnecessário de horas ou créditos de nuvem após a valida
 2. No Console AWS EC2, encerre a instância conforme a política do laboratório.
 
 > [!WARNING]
-> No **AWS Academy Sandbox** a instância é **destruída ao fim da sessão** (não fica parada esperando a próxima). Ao reabrir o laboratório, o provisionamento é feito de novo — instância, Security Group, Swap §4.3 e deploy — e o **IP público será outro**: confira-o no painel antes de qualquer teste (ver o aviso importante na §3.1).
+> No **AWS Academy Sandbox** a instância é **destruída ao fim da sessão** (não fica parada esperando a próxima). Ao reabrir o laboratório, o provisionamento é feito de novo — instância, Security Group, Swap §4.3, deploy e atualização do IP no API Gateway (`bash scripts/configurar_api_gateway.sh --ec2-host <NOVO-IP>` — ver [`docs/api-gateway-aws.md`](./api-gateway-aws.md)).
