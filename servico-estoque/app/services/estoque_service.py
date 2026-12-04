@@ -19,14 +19,19 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.event_publisher import EventPublisher, NullEventPublisher, novo_evento_estoque_atualizado
+from app.config import settings
 from app.locking.redis_lock import LockIndisponivelError, RedisLockManager
+from app.models.cota_terminal import CotaTerminal
 from app.models.enums import TipoMovimentacao
 from app.models.item import Item
 from app.repositories.estoque_repository import EstoqueRepository
@@ -64,6 +69,41 @@ class StatusLiberacao(str, Enum):
     ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
     INCONSISTENCIA = "INCONSISTENCIA"
     QUANTIDADE_INVALIDA = "QUANTIDADE_INVALIDA"
+
+
+class StatusAlocacaoCota(str, Enum):
+    """Resultado de `AlocarCotaTerminal` (ADR-009 / issue #51)."""
+
+    CONFIRMADO = "CONFIRMADO"
+    ESTOQUE_INSUFICIENTE = "ESTOQUE_INSUFICIENTE"
+    ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
+    ITEM_NAO_ENCONTRADO = "ITEM_NAO_ENCONTRADO"
+    CONFLITO_IDEMPOTENCIA = "CONFLITO_IDEMPOTENCIA"
+    ENTRADA_INVALIDA = "ENTRADA_INVALIDA"
+
+
+class StatusConsumoCota(str, Enum):
+    """Resultado de `ConfirmarConsumoCota` (ADR-009 / issue #51)."""
+
+    CONFIRMADO = "CONFIRMADO"
+    JA_PROCESSADO = "JA_PROCESSADO"
+    COTA_INSUFICIENTE = "COTA_INSUFICIENTE"
+    ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
+    ITEM_NAO_ENCONTRADO = "ITEM_NAO_ENCONTRADO"
+    CONFLITO_IDEMPOTENCIA = "CONFLITO_IDEMPOTENCIA"
+    ENTRADA_INVALIDA = "ENTRADA_INVALIDA"
+
+
+class StatusDevolucaoCota(str, Enum):
+    """Resultado de `DevolverOuRevogarCota` (ADR-009 / issue #51)."""
+
+    CONFIRMADO = "CONFIRMADO"
+    COTA_NAO_ENCONTRADA = "COTA_NAO_ENCONTRADA"
+    ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
+    ENTRADA_INVALIDA = "ENTRADA_INVALIDA"
+
+
+MOTIVOS_DEVOLUCAO_VALIDOS = frozenset({"DEVOLUCAO_VOLUNTARIA", "REVOGACAO_ADMIN"})
 
 
 def quantidade_valida(quantidade: object) -> bool:
@@ -116,6 +156,76 @@ class ResultadoLiberacao:
     @property
     def sucesso(self) -> bool:
         return self.status in (StatusLiberacao.APLICADA, StatusLiberacao.JA_APLICADA)
+
+
+@dataclass(frozen=True)
+class CotaResumo:
+    """Projeção imutável de `CotaTerminal` para as respostas gRPC de Escrow."""
+
+    item_id: uuid.UUID
+    terminal_id: uuid.UUID
+    quantidade_alocada: int
+    expira_em: datetime
+
+    @classmethod
+    def de_cota(cls, cota: CotaTerminal) -> CotaResumo:
+        expira = cota.expira_em
+        if expira.tzinfo is None:
+            expira = expira.replace(tzinfo=timezone.utc)
+        return cls(
+            item_id=cota.item_id,
+            terminal_id=cota.terminal_id,
+            quantidade_alocada=cota.quantidade_alocada,
+            expira_em=expira,
+        )
+
+    @property
+    def expira_em_iso(self) -> str:
+        return self.expira_em.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class ResultadoAlocacaoCota:
+    status: StatusAlocacaoCota
+    mensagem: str
+    cotas: tuple[CotaResumo, ...] = ()
+
+    @property
+    def sucesso(self) -> bool:
+        return self.status is StatusAlocacaoCota.CONFIRMADO
+
+
+@dataclass(frozen=True)
+class ResultadoConsumoCota:
+    status: StatusConsumoCota
+    mensagem: str
+    ja_processado: bool = False
+    cotas: tuple[CotaResumo, ...] = ()
+
+    @property
+    def sucesso(self) -> bool:
+        return self.status in (StatusConsumoCota.CONFIRMADO, StatusConsumoCota.JA_PROCESSADO)
+
+
+@dataclass(frozen=True)
+class ResultadoDevolucaoCota:
+    status: StatusDevolucaoCota
+    mensagem: str
+    cotas: tuple[CotaResumo, ...] = ()
+
+    @property
+    def sucesso(self) -> bool:
+        return self.status is StatusDevolucaoCota.CONFIRMADO
+
+
+def _agregar_itens(itens: Sequence[tuple[uuid.UUID, int]]) -> dict[uuid.UUID, int] | None:
+    """Agrega pares (item_id, quantidade) em ordem determinística; devolve None se inválido."""
+    agregado: dict[uuid.UUID, int] = {}
+    for item_id, quantidade in itens:
+        if not quantidade_valida(quantidade):
+            return None
+        agregado[item_id] = agregado.get(item_id, 0) + quantidade
+    return dict(sorted(agregado.items(), key=lambda par: str(par[0])))
 
 
 class EstoqueService:
@@ -176,9 +286,9 @@ class EstoqueService:
                 ItemResumo.de_item(item) if item else None,
             )
 
-        # 2. Lock distribuído — fail closed quando o Redis não responde.
+        # 2. Lock distribuído multi-tenant — fail closed quando o Redis não responde.
         try:
-            adquirido = await self._lock.adquirir(item_id, request_uuid)
+            adquirido = await self._lock.adquirir(item_id, request_uuid, barraca_id=barraca_id)
         except LockIndisponivelError as exc:
             logger.error("Reserva recusada: %s", exc)
             return ResultadoReserva(
@@ -198,7 +308,7 @@ class EstoqueService:
         #    quando já sabemos que o lease se perdeu nesta operação.
         precisa_liberar_lock = True
         try:
-            async with self._lock.manter_vivo(item_id, request_uuid):
+            async with self._lock.manter_vivo(item_id, request_uuid, barraca_id=barraca_id):
                 item = await self._repo.reservar_atomico(item_id, quantidade, barraca_id)
                 if item is None:
                     await self._session.rollback()
@@ -217,7 +327,7 @@ class EstoqueService:
                 #     foi perdido (TTL vencido sem renovação, Redis reiniciado,
                 #     lock tomado por outra instância), descarta a transação em vez
                 #     de disputar a seção crítica com a nova dona do lock.
-                if not await self._posse_confirmada(item_id, request_uuid):
+                if not await self._posse_confirmada(item_id, request_uuid, barraca_id):
                     precisa_liberar_lock = False
                     await self._session.rollback()
                     return ResultadoReserva(
@@ -267,7 +377,7 @@ class EstoqueService:
             #    Se a posse já foi perdida antes do COMMIT, o lock não é nosso:
             #    liberar de novo só geraria um EVAL inútil e um warning falso.
             if precisa_liberar_lock:
-                await self._liberar_lock(item_id, request_uuid)
+                await self._liberar_lock(item_id, request_uuid, barraca_id)
 
         # 5. Evento best-effort (nunca bloqueia a operação já commitada).
         await self._publicar(
@@ -321,7 +431,7 @@ class EstoqueService:
             )
 
         try:
-            adquirido = await self._lock.adquirir(item_id, request_uuid)
+            adquirido = await self._lock.adquirir(item_id, request_uuid, barraca_id=barraca_id)
         except LockIndisponivelError as exc:
             logger.error("Liberação recusada: %s", exc)
             return ResultadoLiberacao(
@@ -336,7 +446,7 @@ class EstoqueService:
 
         precisa_liberar_lock = True
         try:
-            async with self._lock.manter_vivo(item_id, request_uuid):
+            async with self._lock.manter_vivo(item_id, request_uuid, barraca_id=barraca_id):
                 item = await self._repo.liberar_atomico(item_id, quantidade, barraca_id)
                 if item is None:
                     await self._session.rollback()
@@ -347,7 +457,7 @@ class EstoqueService:
                 await self._repo.registrar_movimentacao(
                     item_id, TipoMovimentacao.LIBERACAO, quantidade, pedido_id, barraca_id
                 )
-                if not await self._posse_confirmada(item_id, request_uuid):
+                if not await self._posse_confirmada(item_id, request_uuid, barraca_id):
                     precisa_liberar_lock = False
                     await self._session.rollback()
                     return ResultadoLiberacao(
@@ -380,10 +490,431 @@ class EstoqueService:
             raise
         finally:
             if precisa_liberar_lock:
-                await self._liberar_lock(item_id, request_uuid)
+                await self._liberar_lock(item_id, request_uuid, barraca_id)
 
         await self._publicar(TipoMovimentacao.LIBERACAO, item_id, pedido_id, quantidade, resumo)
         return ResultadoLiberacao(StatusLiberacao.APLICADA, "Estoque liberado com sucesso", resumo)
+
+    # ------------------------------------------------------------------
+    # Padrão Escrow — alocação, consumo offline, devolução/revogação e listagem
+    # (ADR-008, ADR-009 / issue #51)
+    # ------------------------------------------------------------------
+    async def alocar_cota(
+        self,
+        *,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens: Sequence[tuple[uuid.UUID, int]],
+        request_uuid: uuid.UUID,
+        ttl_segundos: int = 0,
+    ) -> ResultadoAlocacaoCota:
+        """Transfere quantidade de `itens.quantidade_disponivel` para `cotas_terminais`."""
+        if not itens:
+            return ResultadoAlocacaoCota(
+                StatusAlocacaoCota.ENTRADA_INVALIDA, "itens não pode ser vazio"
+            )
+        if ttl_segundos < 0:
+            return ResultadoAlocacaoCota(
+                StatusAlocacaoCota.ENTRADA_INVALIDA, "ttl_segundos não pode ser negativo"
+            )
+        agregado = _agregar_itens(itens)
+        if agregado is None:
+            return ResultadoAlocacaoCota(
+                StatusAlocacaoCota.ENTRADA_INVALIDA,
+                "todas as quantidades devem ser inteiros maiores que zero",
+            )
+
+        # Idempotência da requisição de alocação (por request_uuid)
+        existentes = await self._repo.buscar_movimentacoes_por_pedido(
+            request_uuid, TipoMovimentacao.ALOCACAO_COTA, barraca_id
+        )
+        if existentes:
+            mapa_existente = {m.item_id: m.quantidade for m in existentes}
+            if mapa_existente != agregado:
+                return ResultadoAlocacaoCota(
+                    StatusAlocacaoCota.CONFLITO_IDEMPOTENCIA,
+                    "request_uuid já utilizado com itens/quantidades diferentes",
+                )
+            cotas_atuais = await self.listar_cotas(barraca_id, terminal_id)
+            return ResultadoAlocacaoCota(
+                StatusAlocacaoCota.CONFIRMADO,
+                "Alocação já registrada para este request_uuid (idempotente)",
+                cotas_atuais,
+            )
+
+        item_ids = list(agregado.keys())
+        adquiridos = await self._adquirir_locks_ordenados(item_ids, request_uuid, barraca_id)
+        if adquiridos is None:
+            return ResultadoAlocacaoCota(
+                StatusAlocacaoCota.ESTOQUE_BLOQUEADO,
+                "Item bloqueado por outra operação ou serviço de locking indisponível",
+            )
+
+        ttl_efetivo = ttl_segundos if ttl_segundos > 0 else settings.escrow_ttl_padrao_segundos
+        expira_em = datetime.now(timezone.utc) + timedelta(seconds=ttl_efetivo)
+
+        precisa_liberar = True
+        try:
+            async with AsyncExitStack() as stack:
+                for iid in adquiridos:
+                    await stack.enter_async_context(
+                        self._lock.manter_vivo(iid, request_uuid, barraca_id=barraca_id)
+                    )
+
+                for iid, qtd in agregado.items():
+                    item = await self._repo.reservar_atomico(iid, qtd, barraca_id)
+                    if item is None:
+                        await self._session.rollback()
+                        if await self._repo.buscar_item(iid, barraca_id) is None:
+                            return ResultadoAlocacaoCota(
+                                StatusAlocacaoCota.ITEM_NAO_ENCONTRADO,
+                                f"Item {iid} não encontrado na barraca {barraca_id}",
+                            )
+                        return ResultadoAlocacaoCota(
+                            StatusAlocacaoCota.ESTOQUE_INSUFICIENTE,
+                            f"Saldo insuficiente para alocar {qtd} unidade(s) do item {iid}",
+                        )
+                    await self._repo.upsert_cota_terminal(
+                        barraca_id=barraca_id,
+                        item_id=iid,
+                        terminal_id=terminal_id,
+                        quantidade=qtd,
+                        expira_em=expira_em,
+                    )
+                    await self._repo.registrar_movimentacao(
+                        iid, TipoMovimentacao.ALOCACAO_COTA, qtd, request_uuid, barraca_id
+                    )
+
+                if not await self._confirmar_posse_todos(adquiridos, request_uuid, barraca_id):
+                    precisa_liberar = False
+                    await self._session.rollback()
+                    return ResultadoAlocacaoCota(
+                        StatusAlocacaoCota.ESTOQUE_BLOQUEADO,
+                        "Lease do lock perdido durante a alocação de cota; operação descartada",
+                    )
+
+                await self._session.commit()
+        except IntegrityError:
+            await self._session.rollback()
+            existentes = await self._repo.buscar_movimentacoes_por_pedido(
+                request_uuid, TipoMovimentacao.ALOCACAO_COTA, barraca_id
+            )
+            if not existentes:
+                raise
+            if {m.item_id: m.quantidade for m in existentes} != agregado:
+                return ResultadoAlocacaoCota(
+                    StatusAlocacaoCota.CONFLITO_IDEMPOTENCIA,
+                    "request_uuid já utilizado com itens/quantidades diferentes",
+                )
+            cotas_atuais = await self.listar_cotas(barraca_id, terminal_id)
+            return ResultadoAlocacaoCota(
+                StatusAlocacaoCota.CONFIRMADO,
+                "Alocação já registrada para este request_uuid (idempotente)",
+                cotas_atuais,
+            )
+        except SQLAlchemyError:
+            await self._session.rollback()
+            logger.exception("Falha ao alocar cota para terminal %s", terminal_id)
+            raise
+        finally:
+            if precisa_liberar:
+                await self._liberar_locks(adquiridos, request_uuid, barraca_id)
+
+        cotas_finais = await self.listar_cotas(barraca_id, terminal_id)
+        return ResultadoAlocacaoCota(
+            StatusAlocacaoCota.CONFIRMADO,
+            "Cota alocada com sucesso para o terminal",
+            cotas_finais,
+        )
+
+    async def confirmar_consumo_cota(
+        self,
+        *,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens: Sequence[tuple[uuid.UUID, int]],
+        pedido_id: uuid.UUID,
+        request_uuid: uuid.UUID,
+    ) -> ResultadoConsumoCota:
+        """Abate venda offline da cota do terminal (idempotente por `pedido_id`)."""
+        if not itens:
+            return ResultadoConsumoCota(
+                StatusConsumoCota.ENTRADA_INVALIDA, "itens não pode ser vazio"
+            )
+        agregado = _agregar_itens(itens)
+        if agregado is None:
+            return ResultadoConsumoCota(
+                StatusConsumoCota.ENTRADA_INVALIDA,
+                "todas as quantidades devem ser inteiros maiores que zero",
+            )
+
+        # Idempotência por pedido_id gerado offline
+        existentes = await self._repo.buscar_movimentacoes_por_pedido(
+            pedido_id, TipoMovimentacao.CONSUMO_COTA, barraca_id
+        )
+        if existentes:
+            if {m.item_id: m.quantidade for m in existentes} != agregado:
+                return ResultadoConsumoCota(
+                    StatusConsumoCota.CONFLITO_IDEMPOTENCIA,
+                    "pedido_id já consumido com itens/quantidades divergentes",
+                )
+            cotas_atuais = await self.listar_cotas(barraca_id, terminal_id)
+            return ResultadoConsumoCota(
+                StatusConsumoCota.JA_PROCESSADO,
+                "Consumo deste pedido já foi processado anteriormente (idempotente)",
+                ja_processado=True,
+                cotas=cotas_atuais,
+            )
+
+        item_ids = list(agregado.keys())
+        adquiridos = await self._adquirir_locks_ordenados(item_ids, request_uuid, barraca_id)
+        if adquiridos is None:
+            return ResultadoConsumoCota(
+                StatusConsumoCota.ESTOQUE_BLOQUEADO,
+                "Item bloqueado por outra operação ou serviço de locking indisponível",
+            )
+
+        precisa_liberar = True
+        try:
+            async with AsyncExitStack() as stack:
+                for iid in adquiridos:
+                    await stack.enter_async_context(
+                        self._lock.manter_vivo(iid, request_uuid, barraca_id=barraca_id)
+                    )
+
+                for iid, qtd in agregado.items():
+                    cota = await self._repo.consumir_cota_atomico(
+                        barraca_id=barraca_id,
+                        item_id=iid,
+                        terminal_id=terminal_id,
+                        quantidade=qtd,
+                    )
+                    if cota is None:
+                        await self._session.rollback()
+                        if await self._repo.buscar_item(iid, barraca_id) is None:
+                            return ResultadoConsumoCota(
+                                StatusConsumoCota.ITEM_NAO_ENCONTRADO,
+                                f"Item {iid} não encontrado na barraca {barraca_id}",
+                            )
+                        return ResultadoConsumoCota(
+                            StatusConsumoCota.COTA_INSUFICIENTE,
+                            f"Cota insuficiente no terminal {terminal_id} para consumir {qtd} unidade(s) do item {iid}",
+                        )
+                    await self._repo.abater_reservada_atomico(iid, qtd, barraca_id)
+                    await self._repo.registrar_movimentacao(
+                        iid, TipoMovimentacao.CONSUMO_COTA, qtd, pedido_id, barraca_id
+                    )
+
+                if not await self._confirmar_posse_todos(adquiridos, request_uuid, barraca_id):
+                    precisa_liberar = False
+                    await self._session.rollback()
+                    return ResultadoConsumoCota(
+                        StatusConsumoCota.ESTOQUE_BLOQUEADO,
+                        "Lease do lock perdido durante confirmação de consumo; operação descartada",
+                    )
+
+                await self._session.commit()
+        except IntegrityError:
+            await self._session.rollback()
+            existentes = await self._repo.buscar_movimentacoes_por_pedido(
+                pedido_id, TipoMovimentacao.CONSUMO_COTA, barraca_id
+            )
+            if not existentes:
+                raise
+            if {m.item_id: m.quantidade for m in existentes} != agregado:
+                return ResultadoConsumoCota(
+                    StatusConsumoCota.CONFLITO_IDEMPOTENCIA,
+                    "pedido_id já consumido com itens/quantidades divergentes",
+                )
+            cotas_atuais = await self.listar_cotas(barraca_id, terminal_id)
+            return ResultadoConsumoCota(
+                StatusConsumoCota.JA_PROCESSADO,
+                "Consumo deste pedido já foi processado anteriormente (idempotente)",
+                ja_processado=True,
+                cotas=cotas_atuais,
+            )
+        except SQLAlchemyError:
+            await self._session.rollback()
+            logger.exception("Falha ao confirmar consumo de cota (pedido %s)", pedido_id)
+            raise
+        finally:
+            if precisa_liberar:
+                await self._liberar_locks(adquiridos, request_uuid, barraca_id)
+
+        cotas_finais = await self.listar_cotas(barraca_id, terminal_id)
+        return ResultadoConsumoCota(
+            StatusConsumoCota.CONFIRMADO,
+            "Consumo de cota confirmado com sucesso",
+            ja_processado=False,
+            cotas=cotas_finais,
+        )
+
+    async def devolver_ou_revogar_cota(
+        self,
+        *,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens: Sequence[tuple[uuid.UUID, int]],
+        motivo: str,
+        request_uuid: uuid.UUID,
+    ) -> ResultadoDevolucaoCota:
+        """Devolve cota não utilizada ao saldo da barraca (voluntária ou revogação ADMIN)."""
+        if motivo not in MOTIVOS_DEVOLUCAO_VALIDOS:
+            return ResultadoDevolucaoCota(
+                StatusDevolucaoCota.ENTRADA_INVALIDA,
+                f"motivo deve ser DEVOLUCAO_VOLUNTARIA ou REVOGACAO_ADMIN (recebido: {motivo!r})",
+            )
+
+        tipo_mov = (
+            TipoMovimentacao.DEVOLUCAO_COTA
+            if motivo == "DEVOLUCAO_VOLUNTARIA"
+            else TipoMovimentacao.REVOGACAO_ADMIN
+        )
+
+        # Idempotência por request_uuid
+        existentes = await self._repo.buscar_movimentacoes_por_pedido(
+            request_uuid, tipo_mov, barraca_id
+        )
+        if existentes:
+            cotas_remanescentes = await self.listar_cotas(barraca_id, terminal_id)
+            return ResultadoDevolucaoCota(
+                StatusDevolucaoCota.CONFIRMADO,
+                "Devolução/revogação já registrada para este request_uuid (idempotente)",
+                cotas_remanescentes,
+            )
+
+        devolver_tudo = len(itens) == 0
+        agregado: dict[uuid.UUID, int]
+        if devolver_tudo:
+            cotas_ativas = await self._repo.listar_cotas(
+                barraca_id, terminal_id, apenas_positivas=True
+            )
+            if not cotas_ativas:
+                return ResultadoDevolucaoCota(
+                    StatusDevolucaoCota.COTA_NAO_ENCONTRADA,
+                    f"Nenhuma cota ativa encontrada para o terminal {terminal_id}",
+                )
+            item_ids = sorted({c.item_id for c in cotas_ativas}, key=str)
+            agregado = {}
+        else:
+            parsed = _agregar_itens(itens)
+            if parsed is None:
+                return ResultadoDevolucaoCota(
+                    StatusDevolucaoCota.ENTRADA_INVALIDA,
+                    "todas as quantidades devem ser inteiros maiores que zero",
+                )
+            agregado = parsed
+            item_ids = list(agregado.keys())
+
+        adquiridos = await self._adquirir_locks_ordenados(item_ids, request_uuid, barraca_id)
+        if adquiridos is None:
+            return ResultadoDevolucaoCota(
+                StatusDevolucaoCota.ESTOQUE_BLOQUEADO,
+                "Item bloqueado por outra operação ou serviço de locking indisponível",
+            )
+
+        precisa_liberar = True
+        try:
+            async with AsyncExitStack() as stack:
+                for iid in adquiridos:
+                    await stack.enter_async_context(
+                        self._lock.manter_vivo(iid, request_uuid, barraca_id=barraca_id)
+                    )
+
+                movimentou_algo = False
+                if devolver_tudo:
+                    for iid in adquiridos:
+                        cota_atual = await self._repo.buscar_cota_terminal(
+                            barraca_id, iid, terminal_id
+                        )
+                        if cota_atual is None or cota_atual.quantidade_alocada <= 0:
+                            continue
+                        qtd = cota_atual.quantidade_alocada
+                        debitada = await self._repo.consumir_cota_atomico(
+                            barraca_id=barraca_id,
+                            item_id=iid,
+                            terminal_id=terminal_id,
+                            quantidade=qtd,
+                        )
+                        if debitada is None:
+                            continue
+                        await self._repo.devolver_cota_para_disponivel(iid, qtd, barraca_id)
+                        await self._repo.registrar_movimentacao(
+                            iid, tipo_mov, qtd, request_uuid, barraca_id
+                        )
+                        movimentou_algo = True
+
+                    if not movimentou_algo:
+                        await self._session.rollback()
+                        return ResultadoDevolucaoCota(
+                            StatusDevolucaoCota.COTA_NAO_ENCONTRADA,
+                            f"Nenhuma cota ativa encontrada para o terminal {terminal_id}",
+                        )
+                else:
+                    for iid, qtd in agregado.items():
+                        debitada = await self._repo.consumir_cota_atomico(
+                            barraca_id=barraca_id,
+                            item_id=iid,
+                            terminal_id=terminal_id,
+                            quantidade=qtd,
+                        )
+                        if debitada is None:
+                            await self._session.rollback()
+                            return ResultadoDevolucaoCota(
+                                StatusDevolucaoCota.COTA_NAO_ENCONTRADA,
+                                f"Cota ativa insuficiente para devolver {qtd} unidade(s) do item {iid}",
+                            )
+                        await self._repo.devolver_cota_para_disponivel(iid, qtd, barraca_id)
+                        await self._repo.registrar_movimentacao(
+                            iid, tipo_mov, qtd, request_uuid, barraca_id
+                        )
+
+                if not await self._confirmar_posse_todos(adquiridos, request_uuid, barraca_id):
+                    precisa_liberar = False
+                    await self._session.rollback()
+                    return ResultadoDevolucaoCota(
+                        StatusDevolucaoCota.ESTOQUE_BLOQUEADO,
+                        "Lease do lock perdido durante devolução/revogação; operação descartada",
+                    )
+
+                await self._session.commit()
+        except IntegrityError:
+            await self._session.rollback()
+            existentes = await self._repo.buscar_movimentacoes_por_pedido(
+                request_uuid, tipo_mov, barraca_id
+            )
+            if not existentes:
+                raise
+            cotas_remanescentes = await self.listar_cotas(barraca_id, terminal_id)
+            return ResultadoDevolucaoCota(
+                StatusDevolucaoCota.CONFIRMADO,
+                "Devolução/revogação já registrada para este request_uuid (idempotente)",
+                cotas_remanescentes,
+            )
+        except SQLAlchemyError:
+            await self._session.rollback()
+            logger.exception("Falha ao devolver/revogar cota do terminal %s", terminal_id)
+            raise
+        finally:
+            if precisa_liberar:
+                await self._liberar_locks(adquiridos, request_uuid, barraca_id)
+
+        cotas_remanescentes = await self.listar_cotas(barraca_id, terminal_id)
+        acao = "revogada pelo ADMIN" if motivo == "REVOGACAO_ADMIN" else "devolvida"
+        return ResultadoDevolucaoCota(
+            StatusDevolucaoCota.CONFIRMADO,
+            f"Cota {acao} com sucesso ao saldo da barraca",
+            cotas_remanescentes,
+        )
+
+    async def listar_cotas(
+        self,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID | None = None,
+    ) -> tuple[CotaResumo, ...]:
+        """Lista cotas ativas (`quantidade_alocada > 0`) da barraca (ou de um terminal)."""
+        cotas = await self._repo.listar_cotas(barraca_id, terminal_id, apenas_positivas=True)
+        return tuple(CotaResumo.de_cota(c) for c in cotas)
 
     # ------------------------------------------------------------------
     # Consulta
@@ -397,7 +928,54 @@ class EstoqueService:
     # ------------------------------------------------------------------
     # Internos
     # ------------------------------------------------------------------
-    async def _posse_confirmada(self, item_id: uuid.UUID, request_uuid: uuid.UUID) -> bool:
+    async def _adquirir_locks_ordenados(
+        self,
+        item_ids: Sequence[uuid.UUID],
+        request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID,
+    ) -> list[uuid.UUID] | None:
+        """Adquire locks Redis em ordem determinística para evitar deadlock entre itens."""
+        ordenados = sorted(set(item_ids), key=str)
+        adquiridos: list[uuid.UUID] = []
+        for iid in ordenados:
+            try:
+                ok = await self._lock.adquirir(iid, request_uuid, barraca_id=barraca_id)
+            except LockIndisponivelError as exc:
+                logger.error("Lock multi-item recusado (fail closed): %s", exc)
+                await self._liberar_locks(adquiridos, request_uuid, barraca_id)
+                return None
+            if not ok:
+                await self._liberar_locks(adquiridos, request_uuid, barraca_id)
+                return None
+            adquiridos.append(iid)
+        return adquiridos
+
+    async def _confirmar_posse_todos(
+        self,
+        item_ids: Sequence[uuid.UUID],
+        request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID,
+    ) -> bool:
+        for iid in item_ids:
+            if not await self._posse_confirmada(iid, request_uuid, barraca_id):
+                return False
+        return True
+
+    async def _liberar_locks(
+        self,
+        item_ids: Sequence[uuid.UUID],
+        request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID,
+    ) -> None:
+        for iid in reversed(item_ids):
+            await self._liberar_lock(iid, request_uuid, barraca_id)
+
+    async def _posse_confirmada(
+        self,
+        item_id: uuid.UUID,
+        request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+    ) -> bool:
         """Confere se o lock ainda é nosso antes do `COMMIT`.
 
         Fail closed: Redis fora do ar na checagem ⇒ `False` ⇒ a transação é
@@ -405,15 +983,20 @@ class EstoqueService:
         a exclusão mútua ainda valia.
         """
         try:
-            return await self._lock.confirmar_posse(item_id, request_uuid)
+            return await self._lock.confirmar_posse(item_id, request_uuid, barraca_id=barraca_id)
         except LockIndisponivelError as exc:
             logger.error("Não foi possível confirmar a posse do lock de %s: %s", item_id, exc)
             return False
 
-    async def _liberar_lock(self, item_id: uuid.UUID, request_uuid: uuid.UUID) -> None:
+    async def _liberar_lock(
+        self,
+        item_id: uuid.UUID,
+        request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+    ) -> None:
         """Libera o lock. Falha aqui não invalida a operação já commitada."""
         try:
-            if not await self._lock.liberar(item_id, request_uuid):
+            if not await self._lock.liberar(item_id, request_uuid, barraca_id=barraca_id):
                 logger.warning(
                     "Lock de %s não pertencia mais a esta requisição na liberação "
                     "(TTL de %ss expirado durante a operação)",

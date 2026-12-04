@@ -84,16 +84,28 @@ class RedisLockManager:
         """
         return max(self._ttl / 3, INTERVALO_MINIMO_RENOVACAO)
 
-    def chave(self, item_id: uuid.UUID | str) -> str:
+    def chave(
+        self,
+        item_id: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> str:
+        """Chave Redis do lock: `lock:estoque:{barraca_id}:{item_id}` (ADR-008) ou legado."""
+        if barraca_id is not None:
+            return f"{self._prefixo}:{barraca_id}:{item_id}"
         return f"{self._prefixo}:{item_id}"
 
-    async def adquirir(self, item_id: uuid.UUID | str, request_uuid: uuid.UUID | str) -> bool:
-        """`SET lock:estoque:{item_id} {request_uuid} NX EX {ttl}`.
+    async def adquirir(
+        self,
+        item_id: uuid.UUID | str,
+        request_uuid: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> bool:
+        """`SET lock:estoque:{barraca_id}:{item_id} {request_uuid} NX EX {ttl}`.
 
         Devolve `True` se o lock foi adquirido, `False` se outra requisição é a
         dona no momento. Levanta `LockIndisponivelError` se o Redis falhar.
         """
-        chave = self.chave(item_id)
+        chave = self.chave(item_id, barraca_id)
         try:
             resultado = await self._redis.set(chave, str(request_uuid), nx=True, ex=self._ttl)
         except RedisError as exc:
@@ -102,14 +114,19 @@ class RedisLockManager:
             raise LockIndisponivelError(f"Redis inacessível ao adquirir {chave}: {exc}") from exc
         return bool(resultado)
 
-    async def liberar(self, item_id: uuid.UUID | str, request_uuid: uuid.UUID | str) -> bool:
+    async def liberar(
+        self,
+        item_id: uuid.UUID | str,
+        request_uuid: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> bool:
         """Executa o script Lua de liberação com checagem de propriedade.
 
         Devolve `True` se o lock era nosso e foi removido; `False` se já não era
         mais nosso (TTL expirado ou outra requisição é dona). Levanta
         `LockIndisponivelError` se o Redis falhar.
         """
-        chave = self.chave(item_id)
+        chave = self.chave(item_id, barraca_id)
         try:
             resultado = await self._redis.eval(LIBERAR_LOCK_LUA, 1, chave, str(request_uuid))
         except RedisError as exc:
@@ -118,7 +135,12 @@ class RedisLockManager:
             raise LockIndisponivelError(f"Redis inacessível ao liberar {chave}: {exc}") from exc
         return bool(resultado)
 
-    async def renovar(self, item_id: uuid.UUID | str, request_uuid: uuid.UUID | str) -> bool:
+    async def renovar(
+        self,
+        item_id: uuid.UUID | str,
+        request_uuid: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> bool:
         """Estende o TTL do lock se — e somente se — ainda formos o dono.
 
         Devolve `False` quando o lease já expirou ou foi tomado por outra
@@ -126,7 +148,7 @@ class RedisLockManager:
         chamador deve descartar a transação. Levanta `LockIndisponivelError` se
         o Redis falhar (fail closed).
         """
-        chave = self.chave(item_id)
+        chave = self.chave(item_id, barraca_id)
         try:
             resultado = await self._redis.eval(
                 RENOVAR_LOCK_LUA, 1, chave, str(request_uuid), self._ttl * 1000
@@ -137,13 +159,18 @@ class RedisLockManager:
             raise LockIndisponivelError(f"Redis inacessível ao renovar {chave}: {exc}") from exc
         return bool(resultado)
 
-    async def confirmar_posse(self, item_id: uuid.UUID | str, request_uuid: uuid.UUID | str) -> bool:
+    async def confirmar_posse(
+        self,
+        item_id: uuid.UUID | str,
+        request_uuid: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> bool:
         """Consulta, sem alterar o TTL, se o lock ainda pertence a `request_uuid`.
 
         Usado antes do `COMMIT`: se o lease foi perdido, a transação é
         descartada em vez de disputar a seção crítica com a nova dona.
         """
-        chave = self.chave(item_id)
+        chave = self.chave(item_id, barraca_id)
         try:
             valor = await self._redis.get(chave)
         except RedisError as exc:
@@ -155,7 +182,12 @@ class RedisLockManager:
         return valor == str(request_uuid)
 
     @asynccontextmanager
-    async def manter_vivo(self, item_id: uuid.UUID | str, request_uuid: uuid.UUID | str) -> AsyncIterator[None]:
+    async def manter_vivo(
+        self,
+        item_id: uuid.UUID | str,
+        request_uuid: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> AsyncIterator[None]:
         """Mantém o lease renovado enquanto o bloco crítico está em execução.
 
         Sobe uma tarefa que chama `renovar()` a cada `intervalo_renovacao` e a
@@ -163,7 +195,12 @@ class RedisLockManager:
         durante a renovação encerra o watchdog com log de erro; a checagem de
         `confirmar_posse()` antes do `COMMIT` é quem impede o commit inseguro.
         """
-        tarefa = asyncio.create_task(self._renovar_em_loop(item_id, request_uuid))
+        coro = (
+            self._renovar_em_loop(item_id, request_uuid, barraca_id)
+            if barraca_id is not None
+            else self._renovar_em_loop(item_id, request_uuid)
+        )
+        tarefa = asyncio.create_task(coro)
         try:
             yield
         finally:
@@ -179,15 +216,20 @@ class RedisLockManager:
                 # que dependem do rollback feito pelo chamador).
                 logger.exception(
                     "Watchdog do lock %s terminou com erro; exceção da seção crítica preservada",
-                    self.chave(item_id),
+                    self.chave(item_id, barraca_id),
                 )
 
-    async def _renovar_em_loop(self, item_id: uuid.UUID | str, request_uuid: uuid.UUID | str) -> None:
-        chave = self.chave(item_id)
+    async def _renovar_em_loop(
+        self,
+        item_id: uuid.UUID | str,
+        request_uuid: uuid.UUID | str,
+        barraca_id: uuid.UUID | str | None = None,
+    ) -> None:
+        chave = self.chave(item_id, barraca_id)
         while True:
             await asyncio.sleep(self.intervalo_renovacao)
             try:
-                renovado = await self.renovar(item_id, request_uuid)
+                renovado = await self.renovar(item_id, request_uuid, barraca_id)
             except LockIndisponivelError as exc:
                 logger.error(
                     "Renovação do lock %s falhou (%s); seção crítica segue sem garantia de "

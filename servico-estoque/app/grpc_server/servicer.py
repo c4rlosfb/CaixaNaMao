@@ -27,9 +27,16 @@ from app.clients.event_publisher import EventPublisher
 from app.grpc_server.stubs import carregar_stubs
 from app.locking.redis_lock import RedisLockManager
 from app.services.estoque_service import (
+    CotaResumo,
     EstoqueService,
+    ResultadoAlocacaoCota,
+    ResultadoConsumoCota,
+    ResultadoDevolucaoCota,
     ResultadoLiberacao,
     ResultadoReserva,
+    StatusAlocacaoCota,
+    StatusConsumoCota,
+    StatusDevolucaoCota,
     StatusLiberacao,
     StatusReserva,
 )
@@ -64,7 +71,32 @@ def criar_servicer(
     estoque_pb2, estoque_pb2_grpc = carregar_stubs()
 
     class EstoqueServiceServicer(estoque_pb2_grpc.EstoqueServiceServicer):  # type: ignore[misc]
-        """Handler dos 3 RPCs de reserva (as RPCs de Escrow entram na issue #51)."""
+        """Handler dos 7 RPCs de `EstoqueService` (reserva + Escrow multi-tenant)."""
+
+        def _serializar_cotas(self, cotas: tuple[CotaResumo, ...]) -> list[object]:
+            return [
+                estoque_pb2.CotaTerminal(
+                    item_id=str(c.item_id),
+                    terminal_id=str(c.terminal_id),
+                    quantidade_alocada=c.quantidade_alocada,
+                    expira_em=c.expira_em_iso,
+                )
+                for c in cotas
+            ]
+
+        async def _parsear_itens_quantidade(
+            self, itens_proto, context: grpc.aio.ServicerContext
+        ) -> list[tuple[uuid.UUID, int]]:
+            itens: list[tuple[uuid.UUID, int]] = []
+            for entry in itens_proto:
+                item_id = await _uuid_valido(entry.item_id, "item_id", context)
+                if entry.quantidade <= 0:
+                    await context.abort(
+                        grpc.StatusCode.INVALID_ARGUMENT,
+                        "quantidade deve ser maior que zero",
+                    )
+                itens.append((item_id, int(entry.quantidade)))
+            return itens
 
         async def CheckAndReserve(self, request, context):
             item_id = await _uuid_valido(request.item_id, "item_id", context)
@@ -159,5 +191,125 @@ def criar_servicer(
                 quantidade_disponivel=resumo.quantidade_disponivel,
                 quantidade_reservada=resumo.quantidade_reservada,
             )
+
+        async def AlocarCotaTerminal(self, request, context):
+            barraca_id = await _uuid_valido(request.barraca_id, "barraca_id", context)
+            terminal_id = await _uuid_valido(request.terminal_id, "terminal_id", context)
+            request_uuid = await _uuid_valido(
+                request.request_uuid or str(uuid.uuid4()), "request_uuid", context
+            )
+            if not request.itens:
+                await context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT, "itens não pode ser vazio"
+                )
+            if request.ttl_segundos < 0:
+                await context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT, "ttl_segundos não pode ser negativo"
+                )
+            itens = await self._parsear_itens_quantidade(request.itens, context)
+
+            async with session_factory() as session:
+                servico = EstoqueService(session, lock_manager, publisher)
+                resultado: ResultadoAlocacaoCota = await servico.alocar_cota(
+                    barraca_id=barraca_id,
+                    terminal_id=terminal_id,
+                    itens=itens,
+                    request_uuid=request_uuid,
+                    ttl_segundos=int(request.ttl_segundos),
+                )
+
+            if resultado.status is StatusAlocacaoCota.ITEM_NAO_ENCONTRADO:
+                await context.abort(grpc.StatusCode.NOT_FOUND, resultado.mensagem)
+            if resultado.status is StatusAlocacaoCota.CONFLITO_IDEMPOTENCIA:
+                await context.abort(grpc.StatusCode.FAILED_PRECONDITION, resultado.mensagem)
+            if resultado.status is StatusAlocacaoCota.ENTRADA_INVALIDA:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
+
+            return estoque_pb2.AlocarCotaResponse(
+                sucesso=resultado.sucesso,
+                status=resultado.status.value,
+                mensagem=resultado.mensagem,
+                cotas=self._serializar_cotas(resultado.cotas),
+            )
+
+        async def ConfirmarConsumoCota(self, request, context):
+            barraca_id = await _uuid_valido(request.barraca_id, "barraca_id", context)
+            terminal_id = await _uuid_valido(request.terminal_id, "terminal_id", context)
+            pedido_id = await _uuid_valido(request.pedido_id, "pedido_id", context)
+            request_uuid = await _uuid_valido(
+                request.request_uuid or str(uuid.uuid4()), "request_uuid", context
+            )
+            if not request.itens:
+                await context.abort(
+                    grpc.StatusCode.INVALID_ARGUMENT, "itens não pode ser vazio"
+                )
+            itens = await self._parsear_itens_quantidade(request.itens, context)
+
+            async with session_factory() as session:
+                servico = EstoqueService(session, lock_manager, publisher)
+                resultado: ResultadoConsumoCota = await servico.confirmar_consumo_cota(
+                    barraca_id=barraca_id,
+                    terminal_id=terminal_id,
+                    itens=itens,
+                    pedido_id=pedido_id,
+                    request_uuid=request_uuid,
+                )
+
+            if resultado.status is StatusConsumoCota.ITEM_NAO_ENCONTRADO:
+                await context.abort(grpc.StatusCode.NOT_FOUND, resultado.mensagem)
+            if resultado.status is StatusConsumoCota.CONFLITO_IDEMPOTENCIA:
+                await context.abort(grpc.StatusCode.FAILED_PRECONDITION, resultado.mensagem)
+            if resultado.status is StatusConsumoCota.ENTRADA_INVALIDA:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
+
+            return estoque_pb2.ConfirmarConsumoCotaResponse(
+                sucesso=resultado.sucesso,
+                status=resultado.status.value,
+                mensagem=resultado.mensagem,
+                ja_processado=resultado.ja_processado,
+                cotas=self._serializar_cotas(resultado.cotas),
+            )
+
+        async def DevolverOuRevogarCota(self, request, context):
+            barraca_id = await _uuid_valido(request.barraca_id, "barraca_id", context)
+            terminal_id = await _uuid_valido(request.terminal_id, "terminal_id", context)
+            request_uuid = await _uuid_valido(
+                request.request_uuid or str(uuid.uuid4()), "request_uuid", context
+            )
+            itens = await self._parsear_itens_quantidade(request.itens, context)
+
+            async with session_factory() as session:
+                servico = EstoqueService(session, lock_manager, publisher)
+                resultado: ResultadoDevolucaoCota = await servico.devolver_ou_revogar_cota(
+                    barraca_id=barraca_id,
+                    terminal_id=terminal_id,
+                    itens=itens,
+                    motivo=request.motivo,
+                    request_uuid=request_uuid,
+                )
+
+            if resultado.status is StatusDevolucaoCota.ENTRADA_INVALIDA:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
+
+            return estoque_pb2.DevolverCotaResponse(
+                sucesso=resultado.sucesso,
+                status=resultado.status.value,
+                mensagem=resultado.mensagem,
+                cotas=self._serializar_cotas(resultado.cotas),
+            )
+
+        async def ListarCotasBarraca(self, request, context):
+            barraca_id = await _uuid_valido(request.barraca_id, "barraca_id", context)
+            terminal_id = (
+                await _uuid_valido(request.terminal_id, "terminal_id", context)
+                if request.terminal_id
+                else None
+            )
+
+            async with session_factory() as session:
+                servico = EstoqueService(session, lock_manager, publisher)
+                cotas = await servico.listar_cotas(barraca_id=barraca_id, terminal_id=terminal_id)
+
+            return estoque_pb2.ListarCotasResponse(cotas=self._serializar_cotas(cotas))
 
     return EstoqueServiceServicer()
