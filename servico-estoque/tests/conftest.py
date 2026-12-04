@@ -7,6 +7,7 @@ o script Lua do ADR-004) no lugar do Redis real.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import fakeredis.aioredis
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.locking.redis_lock import RedisLockManager
 from app.models.base import Base
 from app.models.item import Item
+from app.tenancy import BARRACA_PADRAO_ID
 
 
 @pytest_asyncio.fixture
@@ -73,8 +75,17 @@ def publisher() -> PublisherEspiao:
 async def item_factory(session: AsyncSession):
     """Cria itens no banco de teste."""
 
-    async def _criar(quantidade: int = 10, nome: str = "Coxinha") -> Item:
-        item = Item(nome=nome, quantidade_disponivel=quantidade, quantidade_reservada=0)
+    async def _criar(
+        quantidade: int = 10,
+        nome: str = "Coxinha",
+        barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
+    ) -> Item:
+        item = Item(
+            barraca_id=barraca_id,
+            nome=nome,
+            quantidade_disponivel=quantidade,
+            quantidade_reservada=0,
+        )
         session.add(item)
         await session.commit()
         return item

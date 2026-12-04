@@ -18,6 +18,7 @@ from app.locking.redis_lock import RedisLockManager
 from app.models.item import Item
 from app.repositories.estoque_repository import EstoqueRepository
 from app.services.estoque_service import EstoqueService, StatusLiberacao, StatusReserva
+from app.tenancy import BARRACA_PADRAO_ID
 
 
 class RedisQueCaiDepoisDoLock:
@@ -45,7 +46,12 @@ class RedisQueCaiDepoisDoLock:
 
 async def _criar_item(session_factory, quantidade: int = 10) -> uuid.UUID:
     async with session_factory() as session:
-        item = Item(nome="Coxinha", quantidade_disponivel=quantidade, quantidade_reservada=0)
+        item = Item(
+            barraca_id=BARRACA_PADRAO_ID,
+            nome="Coxinha",
+            quantidade_disponivel=quantidade,
+            quantidade_reservada=0,
+        )
         session.add(item)
         await session.commit()
         return item.id

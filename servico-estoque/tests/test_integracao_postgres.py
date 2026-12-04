@@ -17,18 +17,24 @@ import asyncio
 import os
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 import fakeredis.aioredis
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.locking.redis_lock import RedisLockManager
 from app.models.base import Base
+from app.models.cota_terminal import CotaTerminal
 from app.models.item import Item
 from app.models.movimentacao import Movimentacao
 from app.services.estoque_service import EstoqueService, StatusReserva
+from app.tenancy import BARRACA_01_ID, BARRACA_02_ID, BARRACA_PADRAO_ID
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 
@@ -104,14 +110,19 @@ async def sessao_factory(engine) -> async_sessionmaker:
 async def _criar_item(sessao_factory, quantidade: int, nome: str = "Item de teste") -> uuid.UUID:
     async with sessao_factory() as session:
         item = Item(
-            nome=nome, quantidade_disponivel=quantidade, quantidade_reservada=0
+            barraca_id=BARRACA_PADRAO_ID,
+            nome=nome,
+            quantidade_disponivel=quantidade,
+            quantidade_reservada=0,
         )
         session.add(item)
         await session.commit()
         return item.id
 
 
-async def _reservar(sessao_factory, pedido_id, item_id, quantidade, lock):
+async def _reservar(
+    sessao_factory, pedido_id, item_id, quantidade, lock, barraca_id=BARRACA_PADRAO_ID
+):
     async with sessao_factory() as session:
         servico = EstoqueService(session, lock)
         return await servico.reservar(
@@ -119,6 +130,7 @@ async def _reservar(sessao_factory, pedido_id, item_id, quantidade, lock):
             quantidade=quantidade,
             pedido_id=pedido_id,
             request_uuid=uuid.uuid4(),
+            barraca_id=barraca_id,
         )
 
 
@@ -219,3 +231,91 @@ async def test_pedido_com_dois_itens_reserva_os_dois_no_postgres(sessao_factory)
     assert reserva_b.status is StatusReserva.CONFIRMADO
     assert await _estado(sessao_factory, item_a) == (3, 1, 1)
     assert await _estado(sessao_factory, item_b) == (2, 2, 1)
+
+
+# ---------------------------------------------------------------------------
+# Multi-tenancy e escrow por terminal (issue #50)
+# ---------------------------------------------------------------------------
+async def test_reserva_com_barraca_de_outro_tenant_nao_afeta_o_item(sessao_factory):
+    """Mesmo conhecendo o UUID, uma barraca não reserva item de outra."""
+    item_b1 = await _criar_item(sessao_factory, quantidade=5)
+
+    resultado = await _reservar(
+        sessao_factory, uuid.uuid4(), item_b1, 2, lock_real(), barraca_id=BARRACA_02_ID
+    )
+
+    assert resultado.status is StatusReserva.ITEM_NAO_ENCONTRADO
+    assert await _estado(sessao_factory, item_b1) == (5, 0, 0)
+
+
+async def test_upsert_atomico_de_cota_por_terminal(sessao_factory):
+    """UNIQUE (barraca_id, item_id, terminal_id) permite o UPSERT do escrow."""
+    item_id = await _criar_item(sessao_factory, quantidade=20)
+    terminal_id = uuid.uuid4()
+    expira_em = datetime.now(timezone.utc) + timedelta(hours=2)
+
+    async def _upsert(quantidade: int) -> None:
+        async with sessao_factory() as session:
+            stmt = pg_insert(CotaTerminal).values(
+                id=uuid.uuid4(),
+                barraca_id=BARRACA_01_ID,
+                item_id=item_id,
+                terminal_id=terminal_id,
+                quantidade_alocada=quantidade,
+                expira_em=expira_em,
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["barraca_id", "item_id", "terminal_id"],
+                set_={"quantidade_alocada": CotaTerminal.quantidade_alocada + quantidade},
+            )
+            await session.execute(stmt)
+            await session.commit()
+
+    await _upsert(5)
+    await _upsert(7)
+
+    async with sessao_factory() as session:
+        cota = await session.scalar(
+            select(CotaTerminal).where(CotaTerminal.terminal_id == terminal_id)
+        )
+        assert cota is not None
+        assert cota.quantidade_alocada == 12
+        assert cota.barraca_id == BARRACA_01_ID
+
+
+async def test_check_de_cota_negativa_e_isolamento_no_postgres(sessao_factory):
+    """CHECK (quantidade_alocada >= 0) e cotas de tenants distintos coexistem."""
+    item_b1 = await _criar_item(sessao_factory, quantidade=8)
+    item_b2 = await _criar_item(sessao_factory, quantidade=8, nome="Suco")
+    expira_em = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    async with sessao_factory() as session:
+        session.add_all(
+            [
+                CotaTerminal(
+                    barraca_id=BARRACA_01_ID,
+                    item_id=item_b1,
+                    terminal_id=uuid.uuid4(),
+                    quantidade_alocada=3,
+                    expira_em=expira_em,
+                ),
+                CotaTerminal(
+                    barraca_id=BARRACA_02_ID,
+                    item_id=item_b2,
+                    terminal_id=uuid.uuid4(),
+                    quantidade_alocada=4,
+                    expira_em=expira_em,
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with sessao_factory() as session:
+        with pytest.raises(IntegrityError):
+            await session.execute(
+                sa_update(CotaTerminal)
+                .where(CotaTerminal.item_id == item_b1)
+                .values(quantidade_alocada=-1)
+            )
+            await session.commit()
+        await session.rollback()
