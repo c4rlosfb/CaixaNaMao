@@ -279,6 +279,24 @@ async def test_preflight_cors_de_origem_nao_listada_e_bloqueado(client: AsyncCli
     assert "access-control-allow-origin" not in resposta.headers
 
 
+async def test_preflight_cors_aceita_headers_do_pwa_e_idempotencia(client: AsyncClient) -> None:
+    """Regressão da issue #18: o PWA envia X-Terminal-ID e Idempotency-Key no preflight."""
+    resposta = await client.options(
+        "/auth/login",
+        headers={
+            "Origin": "https://pwa.exemplo.com",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": (
+                "authorization,content-type,x-correlation-id,idempotency-key,x-terminal-id"
+            ),
+        },
+    )
+    assert resposta.status_code == 200
+    permitidos = resposta.headers["access-control-allow-headers"].lower()
+    assert "x-terminal-id" in permitidos
+    assert "idempotency-key" in permitidos
+
+
 async def test_headers_de_correlacao_sao_devolvidos(client: AsyncClient) -> None:
     corr = "11111111-1111-4111-8111-111111111111"
     req = "22222222-2222-4222-8222-222222222222"
