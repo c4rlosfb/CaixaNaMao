@@ -226,3 +226,5 @@ Para evitar consumo desnecessário de horas ou créditos de nuvem após a valida
 
 > [!WARNING]
 > No **AWS Academy Sandbox** a instância é **destruída ao fim da sessão** (não fica parada esperando a próxima). Ao reabrir o laboratório, o provisionamento é feito de novo — instância, Security Group, Swap §4.3, deploy e atualização do IP no API Gateway (`bash scripts/configurar_api_gateway.sh --ec2-host <NOVO-IP>` — ver [`docs/api-gateway-aws.md`](./api-gateway-aws.md)).
+>
+> Para automação de **Auto Scaling Group** e observabilidade no **CloudWatch**, consulte [`docs/autoscaling-monitoramento-aws.md`](./autoscaling-monitoramento-aws.md).
