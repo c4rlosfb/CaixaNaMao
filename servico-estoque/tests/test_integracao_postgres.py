@@ -54,8 +54,8 @@ class LockNulo:
 
     ttl_seconds = 5
 
-    def chave(self, item_id) -> str:
-        return f"lock:estoque:{item_id}"
+    def chave(self, item_id, barraca_id=None) -> str:
+        return f"lock:estoque:{barraca_id}:{item_id}" if barraca_id else f"lock:estoque:{item_id}"
 
     async def adquirir(self, *args, **kwargs) -> bool:
         return True
