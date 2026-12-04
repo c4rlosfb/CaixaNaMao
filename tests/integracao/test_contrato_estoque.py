@@ -30,6 +30,11 @@ RPC_ESPERADAS = {
     "CheckAndReserve": ("ReservaRequest", "ReservaResponse"),
     "ReleaseReserva": ("ReleaseRequest", "ReleaseResponse"),
     "ConsultarItem": ("ItemRequest", "ItemResponse"),
+    # Padrão Escrow (ADR-009) — issue #51
+    "AlocarCotaTerminal": ("AlocarCotaRequest", "AlocarCotaResponse"),
+    "ConfirmarConsumoCota": ("ConfirmarConsumoCotaRequest", "ConfirmarConsumoCotaResponse"),
+    "DevolverOuRevogarCota": ("DevolverCotaRequest", "DevolverCotaResponse"),
+    "ListarCotasBarraca": ("ListarCotasRequest", "ListarCotasResponse"),
 }
 
 CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
@@ -38,6 +43,7 @@ CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
         "quantidade": (2, "TYPE_INT32"),
         "pedido_id": (3, "TYPE_STRING"),
         "request_uuid": (4, "TYPE_STRING"),
+        "barraca_id": (5, "TYPE_STRING"),
     },
     "ReservaResponse": {
         "sucesso": (1, "TYPE_BOOL"),
@@ -48,6 +54,7 @@ CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
         "item_id": (1, "TYPE_STRING"),
         "quantidade": (2, "TYPE_INT32"),
         "pedido_id": (3, "TYPE_STRING"),
+        "barraca_id": (4, "TYPE_STRING"),
     },
     "ReleaseResponse": {
         "sucesso": (1, "TYPE_BOOL"),
@@ -55,6 +62,7 @@ CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
     },
     "ItemRequest": {
         "item_id": (1, "TYPE_STRING"),
+        "barraca_id": (2, "TYPE_STRING"),
     },
     "ItemResponse": {
         "item_id": (1, "TYPE_STRING"),
@@ -62,6 +70,76 @@ CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
         "quantidade_disponivel": (3, "TYPE_INT32"),
         "quantidade_reservada": (4, "TYPE_INT32"),
     },
+    # Padrão Escrow (ADR-009) — issue #51
+    "CotaTerminal": {
+        "item_id": (1, "TYPE_STRING"),
+        "terminal_id": (2, "TYPE_STRING"),
+        "quantidade_alocada": (3, "TYPE_INT32"),
+        "expira_em": (4, "TYPE_STRING"),
+    },
+    "ItemQuantidade": {
+        "item_id": (1, "TYPE_STRING"),
+        "quantidade": (2, "TYPE_INT32"),
+    },
+    "AlocarCotaRequest": {
+        "barraca_id": (1, "TYPE_STRING"),
+        "terminal_id": (2, "TYPE_STRING"),
+        "itens": (3, "TYPE_MESSAGE"),
+        "request_uuid": (4, "TYPE_STRING"),
+        "ttl_segundos": (5, "TYPE_INT32"),
+    },
+    "AlocarCotaResponse": {
+        "sucesso": (1, "TYPE_BOOL"),
+        "status": (2, "TYPE_STRING"),
+        "mensagem": (3, "TYPE_STRING"),
+        "cotas": (4, "TYPE_MESSAGE"),
+    },
+    "ConfirmarConsumoCotaRequest": {
+        "barraca_id": (1, "TYPE_STRING"),
+        "terminal_id": (2, "TYPE_STRING"),
+        "itens": (3, "TYPE_MESSAGE"),
+        "pedido_id": (4, "TYPE_STRING"),
+        "request_uuid": (5, "TYPE_STRING"),
+    },
+    "ConfirmarConsumoCotaResponse": {
+        "sucesso": (1, "TYPE_BOOL"),
+        "status": (2, "TYPE_STRING"),
+        "mensagem": (3, "TYPE_STRING"),
+        "ja_processado": (4, "TYPE_BOOL"),
+        "cotas": (5, "TYPE_MESSAGE"),
+    },
+    "DevolverCotaRequest": {
+        "barraca_id": (1, "TYPE_STRING"),
+        "terminal_id": (2, "TYPE_STRING"),
+        "itens": (3, "TYPE_MESSAGE"),
+        "motivo": (4, "TYPE_STRING"),
+        "request_uuid": (5, "TYPE_STRING"),
+    },
+    "DevolverCotaResponse": {
+        "sucesso": (1, "TYPE_BOOL"),
+        "status": (2, "TYPE_STRING"),
+        "mensagem": (3, "TYPE_STRING"),
+        "cotas": (4, "TYPE_MESSAGE"),
+    },
+    "ListarCotasRequest": {
+        "barraca_id": (1, "TYPE_STRING"),
+        "terminal_id": (2, "TYPE_STRING"),
+    },
+    "ListarCotasResponse": {
+        "cotas": (1, "TYPE_MESSAGE"),
+    },
+}
+
+# Campos `repeated` cujo tipo concreto importa: trocar `CotaTerminal` por outra
+# mensagem mantém `TYPE_MESSAGE` e só quebraria em runtime.
+CAMPOS_REPETIDOS_ESPERADOS: dict[str, str] = {
+    "AlocarCotaRequest.itens": ".estoque.ItemQuantidade",
+    "ConfirmarConsumoCotaRequest.itens": ".estoque.ItemQuantidade",
+    "DevolverCotaRequest.itens": ".estoque.ItemQuantidade",
+    "AlocarCotaResponse.cotas": ".estoque.CotaTerminal",
+    "ConfirmarConsumoCotaResponse.cotas": ".estoque.CotaTerminal",
+    "DevolverCotaResponse.cotas": ".estoque.CotaTerminal",
+    "ListarCotasResponse.cotas": ".estoque.CotaTerminal",
 }
 
 
@@ -154,8 +232,36 @@ def test_campos_das_mensagens(descritor) -> None:
             )
 
 
+def test_campos_repetidos_apontam_para_a_mensagem_correta(descritor) -> None:
+    """`TYPE_MESSAGE` sozinho não diz qual mensagem: confere `type_name` e o label."""
+    from google.protobuf.descriptor_pb2 import FieldDescriptorProto
+
+    mensagens = {mensagem.name: mensagem for mensagem in descritor.message_type}
+    for caminho, tipo_esperado in CAMPOS_REPETIDOS_ESPERADOS.items():
+        nome_mensagem, nome_campo = caminho.split(".")
+        campo = next(
+            (c for c in mensagens[nome_mensagem].field if c.name == nome_campo), None
+        )
+        assert campo is not None, f"{caminho} desapareceu do contrato"
+        assert campo.label == FieldDescriptorProto.LABEL_REPEATED, (
+            f"{caminho} deixou de ser `repeated`"
+        )
+        assert campo.type_name == tipo_esperado, (
+            f"{caminho} aponta para {campo.type_name}, esperado {tipo_esperado}"
+        )
+
+
 def test_status_documentados_no_comentario_do_contrato() -> None:
-    """Os status de `ReservaResponse` são parte do contrato com o servico-pedidos."""
+    """Os status de resposta são parte do contrato com o servico-pedidos."""
     texto = CONTRATO.read_text(encoding="utf-8")
-    for status in ("CONFIRMADO", "ESTOQUE_INSUFICIENTE", "ESTOQUE_BLOQUEADO"):
+    for status in (
+        "CONFIRMADO",
+        "ESTOQUE_INSUFICIENTE",
+        "ESTOQUE_BLOQUEADO",
+        "JA_PROCESSADO",
+        "COTA_INSUFICIENTE",
+        "COTA_NAO_ENCONTRADA",
+        "DEVOLUCAO_VOLUNTARIA",
+        "REVOGACAO_ADMIN",
+    ):
         assert status in texto, f"status {status} não está documentado no contrato"

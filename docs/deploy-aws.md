@@ -60,7 +60,7 @@ O `docker-compose.homolog.yml` faz uso da diretiva `!override` (disponível no D
 > - o **IP público muda a cada novo provisionamento** — nenhum endereço visto em prints, no corpo de PRs ou em mensagens da equipe deve ser tratado como fixo;
 > - **sempre confira o novo IP no painel da AWS** (EC2 → Instâncias → *Public IPv4 address*) **antes** de rodar o `curl`, abrir o Swagger ou mexer no Security Group;
 > - o deploy é refeito do zero a cada sessão: instância, Security Group, Swap (§4.3) e `bash scripts/deploy.sh`;
-> - se precisar de um endereço estável durante a apresentação, provisione a instância com antecedência e mantenha a sessão aberta — ou associe um **Elastic IP**, quando a conta do laboratório permitir.
+> - se precisar de um endereço estável durante a apresentação, provisione a instância com antecedência e mantenha a sessão aberta — associe um **Elastic IP** (quando a conta do laboratório permitir) ou utilize o DNS dinâmico via DuckDNS (**`caixanamao.duckdns.org`**), configurado na §5.3. Note que o DuckDNS opera com **TTL de 60 segundos**: um `curl` executado imediatamente após atualizar o registro ainda pode resolver temporariamente o IP antigo até o cache expirar.
 
 ### 3.2 Regras de Firewall (Security Group)
 Crie um Security Group denominado `caixanamao-homolog-sg` contendo as seguintes regras de entrada (*Inbound Rules*):
@@ -68,10 +68,12 @@ Crie um Security Group denominado `caixanamao-homolog-sg` contendo as seguintes 
 | Tipo | Protocolo | Intervalo de Portas | Origem | Finalidade |
 | :--- | :---: | :---: | :---: | :--- |
 | **SSH** | TCP | `22` | `Meu IP /32` *(ou `0.0.0.0/0` se IP dinâmico)* | Acesso administrativo seguro via terminal |
-| **Custom TCP** | TCP | `8000` | `0.0.0.0/0` | Acesso à API REST do Serviço de Pedidos |
+| **Custom TCP** | TCP | `8000` | `0.0.0.0/0` | Acesso à API REST do Serviço de Pedidos (e proxy do API Gateway) |
+| **Custom TCP** | TCP | `8001` | `0.0.0.0/0` | Acesso ao Serviço de Autenticação via AWS API Gateway (Sprint 4) |
 
 > [!IMPORTANT]
-> Nenhuma outra porta (como `5432`, `6379` ou `50051`) deve constar nas regras de entrada do Security Group.
+> Nenhuma outra porta (como `5432`, `5433`, `6379` ou `50051`) deve constar nas regras de entrada do Security Group.
+> Para expor ambas as APIs em HTTPS único para o PWA Offline-First, consulte [`docs/api-gateway-aws.md`](./api-gateway-aws.md) e execute `scripts/configurar_api_gateway.sh`.
 
 ---
 
@@ -142,6 +144,44 @@ bash scripts/deploy.sh
   bash scripts/deploy.sh --down
   ```
 
+### 5.3 Inicialização Automática no Boot (Auto-Start via systemd)
+Para que a stack de containers inicie de forma transparente e 100% autônoma toda vez que a instância EC2 for ligada ou reiniciada (eliminando a necessidade de subir manualmente via SSH):
+
+1. **Pré-requisitos obrigatórios:**
+   - Ter executado `bash scripts/deploy.sh` pelo menos uma vez para gerar o arquivo `.env` na raiz do repositório (`ConditionPathExists` exige `.env` presente);
+   - Docker Compose **$\ge$ 2.24** (necessário para a diretiva `!override` do `docker-compose.homolog.yml`).
+2. **Instalação do serviço:**
+   ```bash
+   bash scripts/setup_autostart.sh
+   ```
+   O instalador preenche automaticamente usuário e diretório do clone na unit, copia para `/etc/systemd/system/caixanamao.service`, executa `systemctl enable --now` e valida a unit.
+3. **Funcionamento:**
+   - O serviço `caixanamao.service` aguarda o daemon do Docker e a conectividade de rede (`network-online.target`).
+   - Define `COMPOSE_FILE=docker-compose.yml:docker-compose.homolog.yml` (mantendo exatamente o isolamento de portas em `127.0.0.1` e `PERMITIR_DEV_TOKENS=false`) e sobe os mesmos serviços do `deploy.sh` (sem `localstack`, preservando memória na `t3.micro`).
+   - Quando `scripts/duckdns_update.sh` estiver configurado com `DUCKDNS_TOKEN` no `.env`, o `ExecStartPre` atualiza o domínio `caixanamao.duckdns.org` durante o boot.
+4. **Diagnóstico e verificação:**
+   ```bash
+   sudo systemd-analyze verify /etc/systemd/system/caixanamao.service
+   systemctl status caixanamao.service --no-pager
+   journalctl -u caixanamao.service -n 50 --no-pager
+   ```
+
+### 5.4 DNS Dinâmico Automático via DuckDNS (Opcional)
+Como o IP público da instância EC2 no AWS Academy Sandbox muda a cada sessão, o projeto disponibiliza [`scripts/duckdns_update.sh`](../scripts/duckdns_update.sh) e o instalador [`scripts/setup_duckdns.sh`](../scripts/setup_duckdns.sh):
+
+1. **Defina o segredo apenas no `.env` local (nunca versionado):**
+   Gere/rotacione seu token no painel do `duckdns.org` e adicione ao `.env` na raiz do repositório:
+   ```dotenv
+   DUCKDNS_DOMAIN=caixanamao
+   DUCKDNS_TOKEN=<SEU-TOKEN-DUCKDNS>
+   ```
+2. **Instale o agendamento automático no `crontab` (`@reboot` e a cada 5 minutos):**
+   ```bash
+   bash scripts/setup_duckdns.sh
+   ```
+   *(Para remover as entradas do `crontab` futuramente: `bash scripts/setup_duckdns.sh --remove`.)*
+3. **Atenção ao TTL:** O DuckDNS utiliza **TTL de 60 segundos**. Após uma troca de IP da instância, aguarde até 1 minuto caso o cliente ainda resolva o endereço anterior.
+
 ---
 
 ## 6. Roteiro de Validação e Evidências
@@ -151,13 +191,16 @@ Após o término da execução do script, realize os testes para comprovar a con
 ### 6.1 Teste 1: Verificação Externa de Borda (Máquina Local)
 Da sua estação de trabalho (fora da AWS):
 ```bash
-# Deve retornar HTTP 200 com status "healthy"
-curl http://<IP-PUBLICO-EC2>:8000/health
+# Se estiver usando DuckDNS, confirme que o hostname aponta para o IP atual da EC2:
+dig +short caixanamao.duckdns.org
+
+# Deve retornar HTTP 200 com status "ok"
+curl http://<EC2_HOST>:8000/health
 ```
 
 No seu navegador web:
-* Acesse: `http://<IP-PUBLICO-EC2>:8000/docs`
-* **Evidência:** Capture um print da tela do navegador com a documentação interativa Swagger/OpenAPI carregada a partir do IP público da EC2.
+* Acesse: `http://<EC2_HOST>:8000/docs` (substituindo `<EC2_HOST>` por `caixanamao.duckdns.org` ou pelo IP público atual da EC2)
+* **Evidência:** Capture um print da tela do navegador com a documentação interativa Swagger/OpenAPI carregada a partir do endereço público da EC2.
 
 ### 6.2 Teste 2: Execução da Suíte de Integração (Na EC2)
 Dentro da própria instância EC2 conectada via SSH:
@@ -182,6 +225,6 @@ Para evitar consumo desnecessário de horas ou créditos de nuvem após a valida
 2. No Console AWS EC2, encerre a instância conforme a política do laboratório.
 
 > [!WARNING]
-> No **AWS Academy Sandbox** a instância é **destruída ao fim da sessão** (não fica parada esperando a próxima). Ao reabrir o laboratório, o provisionamento é feito de novo — instância, Security Group, Swap §4.3 e deploy — e o **IP público será outro**: confira-o no painel antes de qualquer teste (ver o aviso importante na §3.1).
+> No **AWS Academy Sandbox** a instância é **destruída ao fim da sessão** (não fica parada esperando a próxima). Ao reabrir o laboratório, o provisionamento é feito de novo — instância, Security Group, Swap §4.3, deploy e atualização do IP no API Gateway (`bash scripts/configurar_api_gateway.sh --ec2-host <NOVO-IP>` — ver [`docs/api-gateway-aws.md`](./api-gateway-aws.md)).
 >
 > Para automação de **Auto Scaling Group** e observabilidade no **CloudWatch**, consulte [`docs/autoscaling-monitoramento-aws.md`](./autoscaling-monitoramento-aws.md).

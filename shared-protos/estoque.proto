@@ -32,7 +32,35 @@ service EstoqueService {
 
   // Consulta dados de um item pelo ID
   rpc ConsultarItem   (ItemRequest)     returns (ItemResponse);
+
+  // ---------------------------------------------------------------------------
+  // Padrão Escrow — cota local por terminal (ADR-008, ADR-009)
+  //
+  // Transferem quantidade entre o saldo geral da barraca (`itens.quantidade_disponivel`)
+  // e a cota do aparelho (`cotas_terminais`). Todas as operações usam o lock
+  // Redis `lock:estoque:{barraca_id}:{item_id}` e uma transação ACID.
+  // ---------------------------------------------------------------------------
+
+  // Transfere do saldo da barraca para a cota do terminal, com lease (`expira_em`)
+  rpc AlocarCotaTerminal    (AlocarCotaRequest)           returns (AlocarCotaResponse);
+
+  // Abate da cota do terminal a venda feita offline (idempotente por `pedido_id`)
+  rpc ConfirmarConsumoCota  (ConfirmarConsumoCotaRequest) returns (ConfirmarConsumoCotaResponse);
+
+  // Devolve cota não usada ao saldo da barraca (voluntária ou revogação do ADMIN)
+  rpc DevolverOuRevogarCota (DevolverCotaRequest)         returns (DevolverCotaResponse);
+
+  // Lista as cotas ativas da barraca (por terminal, ou todas as do tenant)
+  rpc ListarCotasBarraca    (ListarCotasRequest)          returns (ListarCotasResponse);
 }
+
+// -----------------------------------------------------------------------------
+// Multi-tenancy (ADR-008)
+//
+// `barraca_id` é obrigatório em toda operação a partir da Sprint 4. Durante a
+// migração o campo pode chegar vazio ("") e o servidor aplica a barraca default
+// dos itens legados; a validação que rejeita vazio entra na issue #51.
+// -----------------------------------------------------------------------------
 
 // -----------------------------------------------------------------------------
 // CheckAndReserve
@@ -42,6 +70,7 @@ message ReservaRequest {
   int32  quantidade  = 2; // Quantidade a reservar
   string pedido_id   = 3; // UUID do pedido (para registro em movimentacoes)
   string request_uuid = 4; // UUID único da requisição (idempotência)
+  string barraca_id  = 5; // UUID do tenant (ADR-008); vazio = barraca default legada
 }
 
 message ReservaResponse {
@@ -57,6 +86,7 @@ message ReleaseRequest {
   string item_id    = 1;
   int32  quantidade = 2;
   string pedido_id  = 3;
+  string barraca_id = 4; // UUID do tenant (ADR-008); vazio = barraca default legada
 }
 
 message ReleaseResponse {
@@ -69,6 +99,7 @@ message ReleaseResponse {
 // -----------------------------------------------------------------------------
 message ItemRequest {
   string item_id = 1;
+  string barraca_id = 2; // UUID do tenant (ADR-008); vazio = barraca default legada
 }
 
 message ItemResponse {
@@ -76,4 +107,95 @@ message ItemResponse {
   string nome                 = 2;
   int32  quantidade_disponivel = 3;
   int32  quantidade_reservada  = 4;
+}
+
+// =============================================================================
+// Padrão Escrow — alocação, consumo e devolução de cota por terminal
+// (ADR-008 e ADR-009; REST correspondente em POST /estoque/cotas/* e
+//  POST /pedidos/sincronizar-offline, issue #52)
+//
+// Erros fora do campo `status`: item inexistente -> NOT_FOUND; entrada inválida
+// (UUID malformado, quantidade <= 0, terminal_id ausente) -> INVALID_ARGUMENT.
+// =============================================================================
+
+// Estado da cota de um item em um terminal. `quantidade_alocada` é o saldo local
+// do aparelho **depois** da operação; `expira_em` é o fim do lease em RFC 3339 (UTC).
+message CotaTerminal {
+  string item_id            = 1;
+  string terminal_id        = 2;
+  int32  quantidade_alocada = 3;
+  string expira_em          = 4;
+}
+
+// Quantidade de um item movimentada em uma operação de cota.
+message ItemQuantidade {
+  string item_id    = 1;
+  int32  quantidade = 2;
+}
+
+// -----------------------------------------------------------------------------
+// AlocarCotaTerminal
+// -----------------------------------------------------------------------------
+message AlocarCotaRequest {
+  string barraca_id  = 1;
+  string terminal_id = 2; // UUIDv4 do aparelho (gerado pelo PWA)
+  repeated ItemQuantidade itens = 3;
+  string request_uuid = 4; // idempotência da requisição de alocação
+  int32  ttl_segundos = 5; // lease da cota; 0 = TTL padrão do serviço
+}
+
+message AlocarCotaResponse {
+  bool   sucesso  = 1;
+  string status   = 2; // CONFIRMADO | ESTOQUE_INSUFICIENTE | ESTOQUE_BLOQUEADO
+  string mensagem = 3;
+  repeated CotaTerminal cotas = 4; // cota do terminal após a alocação
+}
+
+// -----------------------------------------------------------------------------
+// ConfirmarConsumoCota
+// -----------------------------------------------------------------------------
+message ConfirmarConsumoCotaRequest {
+  string barraca_id  = 1;
+  string terminal_id = 2;
+  repeated ItemQuantidade itens = 3;
+  string pedido_id   = 4; // UUIDv4 gerado offline: chave de idempotência
+  string request_uuid = 5;
+}
+
+message ConfirmarConsumoCotaResponse {
+  bool   sucesso       = 1;
+  string status        = 2; // CONFIRMADO | JA_PROCESSADO | COTA_INSUFICIENTE
+  string mensagem      = 3;
+  bool   ja_processado = 4; // true quando o pedido_id já havia sido aplicado
+  repeated CotaTerminal cotas = 5;
+}
+
+// -----------------------------------------------------------------------------
+// DevolverOuRevogarCota
+// -----------------------------------------------------------------------------
+message DevolverCotaRequest {
+  string barraca_id  = 1;
+  string terminal_id = 2;
+  repeated ItemQuantidade itens = 3; // vazio = devolve a cota inteira do terminal
+  string motivo      = 4; // DEVOLUCAO_VOLUNTARIA | REVOGACAO_ADMIN
+  string request_uuid = 5;
+}
+
+message DevolverCotaResponse {
+  bool   sucesso  = 1;
+  string status   = 2; // CONFIRMADO | COTA_NAO_ENCONTRADA
+  string mensagem = 3;
+  repeated CotaTerminal cotas = 4; // cota remanescente do terminal (0 = devolvida)
+}
+
+// -----------------------------------------------------------------------------
+// ListarCotasBarraca
+// -----------------------------------------------------------------------------
+message ListarCotasRequest {
+  string barraca_id  = 1;
+  string terminal_id = 2; // vazio = todos os terminais da barraca (painel ADMIN)
+}
+
+message ListarCotasResponse {
+  repeated CotaTerminal cotas = 1;
 }

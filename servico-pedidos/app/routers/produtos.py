@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -14,6 +17,7 @@ from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.schemas.produto import CATALOGO_PRODUTOS, CATALOGO_PRODUTOS_MAP, ProdutoResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/produtos", tags=["produtos"])
 
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
@@ -114,3 +118,34 @@ async def get_produto(
         quantidade_reservada=qtd_reservada,
         estoque_disponivel=resumo is not None,
     )
+
+
+@router.post(
+    "/reestocar",
+    include_in_schema=False,
+    summary="Aciona o reestoque dos itens para demonstração",
+)
+async def reestocar_produtos() -> dict[str, str]:
+    """Chama o servico-estoque para reexecutar o seed de demonstração (somente demo)."""
+    if not settings.permitir_reestoque_demo:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reestoque de demonstração desabilitado neste ambiente",
+        )
+
+    url = f"{settings.estoque_http_url.rstrip('/')}/reestocar"
+    req = urllib.request.Request(url, data=b"", method="POST")
+
+    def _do_post() -> bytes:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            return resp.read()
+
+    try:
+        await asyncio.to_thread(_do_post)
+        return {"status": "ok", "mensagem": "Estoque restaurado com sucesso"}
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        logger.warning("Falha ao acionar reestoque no servico-estoque: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Falha ao acionar reestoque no serviço de estoque",
+        ) from exc

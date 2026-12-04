@@ -24,9 +24,10 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-secret-troque-em-producao"
     jwt_algorithm: str = "HS256"
 
-    # --- gRPC — servico-estoque ---
+    # --- gRPC / HTTP — servico-estoque ---
     estoque_grpc_host: str = "localhost"
     estoque_grpc_port: int = 50051
+    estoque_http_url: str = "http://localhost:8002"
 
     # --- Mensageria assíncrona (ADR-005) ---
     aws_endpoint_url: str | None = None  # None em produção real; URL do LocalStack em dev
@@ -40,6 +41,7 @@ class Settings(BaseSettings):
 
     # --- Demonstração / Desenvolvimento ---
     permitir_dev_tokens: bool = False
+    permitir_reestoque_demo: bool = False
 
 
 settings = Settings()

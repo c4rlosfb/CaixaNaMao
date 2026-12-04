@@ -160,11 +160,13 @@ services:
       DATABASE_URL: postgresql+asyncpg://pedidos_user:${PEDIDOS_DB_PASSWORD:-pedidos_pass}@postgres:5432/pedidos_db
       ESTOQUE_GRPC_HOST: servico-estoque
       ESTOQUE_GRPC_PORT: 50051
+      ESTOQUE_HTTP_URL: http://servico-estoque:8002
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
       AWS_ENDPOINT_URL: http://localstack:4566
       SQS_QUEUE_PEDIDOS: caixanamao-pedidos-criados
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}
+      PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
     volumes:
       - ./servico-pedidos/static:/app/static:ro
     depends_on:
@@ -203,6 +205,7 @@ services:
       AWS_ENDPOINT_URL: http://localstack:4566
       SQS_QUEUE_ESTOQUE: caixanamao-estoque-atualizado
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
     depends_on:
       postgres:
         condition: service_healthy
@@ -217,21 +220,35 @@ services:
       retries: 5
       start_period: 15s
 
-  # servico-autenticacao:
-  #   build:
-  #     context: ./servico-autenticacao
-  #     dockerfile: Dockerfile
-  #   ports:
-  #     - "8001:8001"
-  #   environment:
-  #     DATABASE_URL: postgresql://auth_user:${AUTH_DB_PASSWORD:-auth_pass}@postgres:5432/autenticacao_db
-  #     JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
-  #     JWT_ALGORITHM: HS256
-  #     ACCESS_TOKEN_EXPIRE_MINUTES: 15
-  #     REFRESH_TOKEN_EXPIRE_DAYS: 7
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
+  servico-autenticacao:
+    build:
+      context: ./servico-autenticacao
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      # Driver async (asyncpg): é o que a aplicação usa (app/db.py).
+      DATABASE_URL: postgresql+asyncpg://auth_user:${AUTH_DB_PASSWORD:-auth_pass}@postgres:5432/autenticacao_db
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8000}"
+      SEED_ADMIN_LOGIN: ${SEED_ADMIN_LOGIN:-admin}
+      SEED_ADMIN_SENHA: ${SEED_ADMIN_SENHA:-admin-demo-123}
+      SEED_BARRACA_SENHA: ${SEED_BARRACA_SENHA:-barraca-demo-123}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health').status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
 # ---------------------------------------------------------------------------
 # Volumes persistentes

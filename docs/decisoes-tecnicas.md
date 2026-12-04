@@ -1,10 +1,10 @@
 # Decisões Técnicas — Architecture Decision Records (ADRs)
 
 > **Projeto:** CaixaNaMao  
-> **Sprint:** 1  
+> **Sprint:** 1–5  
 > **Autor:** c4rlosfb  
 > **Status:** Aprovado pela equipe  
-> **Última atualização:** 2026-09-18
+> **Última atualização:** 2026-11-29
 
 Cada ADR segue o formato: **Contexto → Decisão → Justificativa → Consequências → Alternativas rejeitadas**.
 
@@ -436,3 +436,168 @@ mudam de lugar. A réplica é uma cópia para leitura e continuidade, não um se
   assumir o cluster inteiro.
 - **Serviços de banco gerenciado (RDS):** eliminariam a operação, mas contrariam o objetivo
   didático de configurar a replicação e o requisito de rodar no sandbox sem custo.
+
+---
+
+## ADR-008: Multi-Tenancy por Barraca, RBAC (`ADMIN`/`BARRACA`) e Identificação por `terminal_id`
+
+**Status:** Aceito  
+**Sprint:** 4 — issues #14, #50, #51, #52
+
+### Contexto
+
+O modelo inicial do CaixaNaMão tratava o inventário como um único estoque global compartilhado entre todos os vendedores. A evolução solicitada pelo professor de Sistemas Distribuídos introduz três necessidades reais de operação de comércio ambulante:
+
+1. **Isolamento de estoque por barraca (Multi-Tenancy):** múltiplas barracas operam na mesma plataforma; vendedores da mesma barraca (ex: Carlos e Eduardo na *Barraca 01*) compartilham o **mesmo login/senha** e o mesmo estoque da barraca, enquanto outra barraca (ex: Luan na *Barraca 02*) utiliza outro login e enxerga exclusivamente o próprio estoque.
+2. **Distinção física de aparelhos sob login compartilhado:** mesmo usando o mesmo login da barraca, dois celulares da mesma barraca precisam ser distinguidos individualmente para receber cotas offline independentes sem colisão.
+3. **Login Mestre (`ADMIN`):** necessidade de um perfil administrativo enxuto para cadastrar/gerenciar barracas e credenciais, além de recuperar cotas de estoque presas em celulares descarregados ou inativos (*Escrow Recovery*).
+
+### Decisão
+
+Adotar **Multi-Tenancy lógico por coluna discriminadora (`barraca_id`)** combinado com **RBAC via JWT (`ADMIN` | `BARRACA`)** e **identificação de dispositivo cliente por `terminal_id` (UUIDv4)**:
+
+1. **Payload JWT e RBAC (`servico-autenticacao` — Issue #14):**
+   - O token JWT (`HS256`) passa a carregar `sub` (UUID da credencial), `role` (`"ADMIN"` ou `"BARRACA"`) e `barraca_id` (UUID da barraca quando `role == "BARRACA"`, `null` quando `"ADMIN"`).
+   - O `servico-pedidos` valida o JWT localmente via `JWT_SECRET` e extrai `barraca_id` diretamente do token assinado — clientes com `role == "BARRACA"` nunca podem informar ou sobrescrever `barraca_id` via payload/query.
+
+2. **Isolamento de Dados e Locks por Tenant (`barraca_id` — Issues #50 e #51):**
+   - As tabelas `itens`, `movimentacoes`, `cotas_terminais` (`estoque_db`) e `pedidos` (`pedidos_db`) incluem a coluna `barraca_id UUID NOT NULL`.
+   - A chave de exclusão mútua distribuída no Redis (ADR-004) passa a ser escopada por barraca:
+     ```text
+     SET lock:estoque:{barraca_id}:{item_id} {request_uuid} NX EX 5
+     ```
+     Isso evita contenção cruzada (*noisy neighbor*): uma reserva na *Barraca 01* jamais bloqueia operações simultâneas na *Barraca 02*.
+
+3. **Identidade de Dispositivo (`terminal_id`):**
+   - No primeiro acesso, cada navegador/aparelho gera localmente um `terminal_id` (`UUIDv4` via `crypto.randomUUID()`) e o persiste no `IndexedDB`/`localStorage`.
+   - Mesmo que dois vendedores da mesma barraca usem a mesma credencial de login (`barraca_id` idêntico no JWT), cada aparelho envia seu `terminal_id` próprio nas chamadas de alocação de cota e sincronização offline.
+
+4. **Escopo Enxuto do Login Mestre (`ADMIN`):**
+   - Rotas administrativas protegidas por `role == "ADMIN"` no `servico-autenticacao` (`/auth/admin/barracas` para criar barraca/login, ativar/desativar acesso e resetar senha) e no `servico-pedidos` (`/admin/barracas/{barraca_id}/cotas` para visualizar cotas por `terminal_id` e revogar/reabsorver cotas presas de terminais quebrados ou inativos).
+
+### Justificativa
+
+| Critério | Coluna `barraca_id` (Shared Schema por DB lógico) | Um Database/Schema PostgreSQL por Barraca | Login Individual por Vendedor |
+|---|---|---|---|
+| **Consumo de RAM na `t3.micro`** | ✅ Zero overhead de conexões/pools extras | ❌ Multiplica pools e catálogos no PG | ✅ Baixo |
+| **Aderência ao modelo real da barraca** | ✅ Login único da barraca + `terminal_id` automático | ✅ Isolamento físico | ❌ Exige cadastrar cada ajudante temporário |
+| **Simplicidade de Migrations (Alembic)** | ✅ 1 migration única para todas as barracas | ❌ Rodar migrations em $N$ schemas | ✅ Simples |
+| **Isolamento de concorrência no Redis** | ✅ Lock granular `lock:estoque:{barraca_id}:{item_id}` | ✅ Idem | ✅ Idem |
+
+### Consequências
+
+- **Positivas:** Isolamento completo entre barracas sem aumentar o consumo de memória na `t3.micro`; login compartilhado simplifica a operação em campo pelos ambulantes enquanto o `terminal_id` garante rastreabilidade e isolamento de cota por celular; o `ADMIN` resolve cenários reais de perda/bateria arriada de aparelho via *Escrow Recovery*.
+- **Negativas:** Todas as queries do `servico-estoque` e `servico-pedidos` devem obrigatoriamente incluir `WHERE barraca_id = :barraca_id` (garantido por testes de isolamento multi-tenant).
+
+### Alternativas Rejeitadas
+
+- **Database ou Schema PostgreSQL separado por barraca:** inviável para criação dinâmica de barracas pelo `ADMIN` em runtime dentro de uma `t3.micro` de 1 GB RAM.
+- **IAM externo (Keycloak / Cognito):** Keycloak consumiria > 512 MB de RAM na EC2 (causando OOM Killer), e Cognito adicionaria complexidade externa desnecessária quando o `servico-autenticacao` em FastAPI + HS256 já faz parte da arquitetura.
+
+---
+
+## ADR-009: Operação Offline-First via Padrão Escrow (Alocação de Cota por Terminal) e PWA com IndexedDB
+
+**Status:** Aceito  
+**Sprint:** 4 — issues #50, #51, #52, #53
+
+### Contexto
+
+Vendedores ambulantes frequentemente operam em locais com conectividade móvel intermitente ou inexistente (praias, estádios, eventos lotados). Pelo **Teorema CAP**, diante de uma partição de rede ($P$) entre o celular do vendedor e a nuvem, um sistema tradicional baseado apenas em reserva centralizada síncrona (modo **CP**, como o `CheckAndReserve` online do ADR-004) é obrigado a sacrificar a disponibilidade ($A$), impedindo o ambulante de vender enquanto estiver sem internet.
+
+Por outro lado, se dois vendedores da mesma barraca vendessem livremente offline sobre o mesmo saldo total sem coordenação prévia (modo **AP** ingênuo), ocorreria **overbooking** (venda dupla do mesmo estoque físico) no momento da reconexão.
+
+### Decisão
+
+Adotar o **Padrão Escrow (Particionamento de Recursos / Alocação de Cota por Terminal)** no backend combinado com um **Progressive Web App (PWA) Offline-First** persistindo estado local em **`IndexedDB`**:
+
+1. **Fase 1 — Alocação Online de Cota (`Pull` de Cota / `AlocarCotaTerminal`):**
+   - Enquanto possui conexão, o terminal (`terminal_id`) solicita uma fatia do estoque disponível da sua barraca (`POST /estoque/cotas/alocar` → gRPC `AlocarCotaTerminal`).
+   - O `servico-estoque` adquire o lock Redis `lock:estoque:{barraca_id}:{item_id}`, debita `itens.quantidade_disponivel` em transação ACID e transfere essa quantidade para a tabela `cotas_terminais (barraca_id, item_id, terminal_id, quantidade_alocada, expira_em)`.
+
+2. **Fase 2 — Venda 100% Offline sem Conflito (Invariante Local de Escrow):**
+   - Sem internet (Modo Avião), o PWA carrega via **Service Worker** e opera exclusivamente sobre a `cota_local_disponivel` armazenada no **`IndexedDB`** do aparelho.
+   - Como a soma das cotas alocadas aos terminais $T_1, T_2, \dots, T_n$ nunca excede o estoque físico inicial da barraca ($\sum \text{cota}(T_i) + \text{disponível\_central} = \text{estoque\_total}$), **é matematicamente impossível ocorrer conflito ou venda dupla entre dois terminais da mesma barraca durante a operação offline**.
+   - Cada venda offline gera localmente um `pedido_id` (**UUIDv4**) e é gravada na store `fila_vendas_offline` do `IndexedDB` com status `PENDENTE_SYNC`.
+
+3. **Fase 3 — Sincronização em Lote Idempotente (`POST /pedidos/sincronizar-offline`):**
+   - Ao recuperar a conexão, o PWA envia o lote de vendas pendentes para `POST /pedidos/sincronizar-offline`.
+   - O `servico-pedidos` e o `servico-estoque` (`ConfirmarConsumoCota`) processam cada venda de forma **idempotente** usando o `pedido_id` (UUIDv4) como chave única no banco (`pedidos_db` e ledger `movimentacoes` do `estoque_db`). Se o mesmo lote for reenviado por instabilidade de rede, vendas já processadas retornam `SINCRONIZADO_ANTERIORMENTE` sem debitar a cota duas vezes.
+
+4. **Fase 4 — Devolução Voluntária ou Recuperação Administrativa (`Escrow Recovery`):**
+   - O próprio terminal pode devolver cota não vendida (`POST /estoque/cotas/devolver` → gRPC `DevolverOuRevogarCota`).
+   - Caso um aparelho quebre ou fique sem bateria com cota presa, o `ADMIN` utiliza o painel de **Escrow Recovery** (`POST /admin/barracas/{barraca_id}/cotas/{terminal_id}/revogar`) para reabsorver a cota de volta ao `quantidade_disponivel` da barraca.
+
+### Justificativa
+
+| Critério | Padrão Escrow (Cotas por Terminal) + Batch Sync Idempotente | Venda Offline Otimista sem Cota (Last-Write-Wins / CRDT) | Bloqueio Total Offline (CP Puro) |
+|---|---|---|---|
+| **Prevenção de Overbooking (venda dupla)** | ✅ 100% garantida matematicamente | ❌ Falha (dois vendedores vendem o último item offline) | ✅ Garantida |
+| **Disponibilidade Offline (Modo Avião)** | ✅ 100% disponível dentro da cota do aparelho | ✅ Disponível | ❌ Zero (app para de vender sem rede) |
+| **Complexidade de implementação** | ✅ Baixa (reaproveita Redis Lock + PostgreSQL ACID) | ❌ Alta (resolução tardia de conflitos e estorno ao cliente) | ✅ Mínima |
+| **Fundamentação em Sistemas Distribuídos** | ✅ Clássico (Escrow Transactions / Lease Partitioning — Tanenbaum & Steen) | ⚠ Consistência eventual com anomalia de negócio | ⚠ Apenas CP |
+
+### Consequências
+
+- **Positivas:** Resolve o dilema CAP no domínio de estoque combinando consistência forte na alocação da cota (CP online) com disponibilidade total na venda em campo (AP local dentro do limite de Escrow); demonstração prática clara em aula (Modo Avião no DevTools/celular).
+- **Negativas:** Uma cota alocada a um terminal fica temporariamente indisponível para outros terminais da mesma barraca até ser consumida, devolvida ou revogada pelo `ADMIN` (trade-off inerente ao particionamento de recursos).
+
+### Alternativas Rejeitadas
+
+- **CRDTs complexos ou sincronização P2P (Bluetooth/WebRTC) entre celulares:** over-engineering incompatível com o prazo das Sprints 4/5 e desnecessário diante do Padrão Escrow.
+- **Aplicativo nativo Android/iOS (React Native / Flutter):** exigiria toolchain de compilação mobile, distribuição de APK e mais memória; um **PWA** com `manifest.json`, `Service Worker` e `IndexedDB` entrega a mesma experiência offline instalável direto no navegador com custo operacional mínimo.
+
+---
+
+## ADR-010: Estratégia de Deploy do PWA em Contexto Seguro (HTTPS) e Otimização de Memória na AWS Academy (`t3.micro`)
+
+**Status:** Aceito  
+**Sprint:** 4 e 5 — issues #15, #18, #53, #54
+
+### Contexto
+
+O deploy da plataforma evoluída no ambiente **AWS Academy Learner Lab (Sandbox)** (`docs/deploy-aws.md`) enfrenta duas restrições técnicas severas:
+
+1. **Exigência de Contexto Seguro (`HTTPS`) pelo Service Worker + IP Efêmero do Sandbox:**
+   - Navegadores modernos bloqueiam o registro de `Service Worker` em origens HTTP puras fora de `localhost` (`http://54.x.x.x` falha com `SecurityError`).
+   - No AWS Academy Sandbox, a instância EC2 é destruída ao fim de cada sessão e recebe um **novo IP público efêmero** a cada inicialização, inviabilizando DNS fixo ou emissão tradicional de certificado Let's Encrypt atrelado a domínio na EC2.
+2. **Restrição Física de Memória da Instância `t3.micro` (1 GB RAM + 2 GB Swap):**
+   - A instância já executa `postgres` (primário), `postgres-replica` (hot standby), `redis`, `servico-estoque`, `servico-pedidos`, `servico-autenticacao` e opcionalmente `localstack`.
+   - Executar um servidor de desenvolvimento Node.js/Vite (`npm run dev`) na EC2 consumiria centenas de megabytes de RAM, acionando o **OOM Killer** do Linux e derrubando o cluster PostgreSQL.
+
+### Decisão
+
+Adotar uma arquitetura de deploy enxuta e 100% compatível com o AWS Academy Sandbox:
+
+1. **Terminação HTTPS via AWS API Gateway + Contexto Seguro para o PWA (Issues #15, #18 e #54):**
+   - As APIs REST (`servico-pedidos:8000` e `servico-autenticacao:8001`) são expostas sob **HTTPS válido nativo da AWS** através do **AWS API Gateway** (`https://<api-id>.execute-api.us-east-1.amazonaws.com`), que faz proxy HTTP para o IP público atual da EC2.
+   - O **PWA** é servido em contexto seguro HTTPS (via **GitHub Pages / AWS S3 + CloudFront** ou container **`nginx:alpine` com TLS** na borda), possuindo um **campo/configuração em runtime da URL da API Backend** na tela de login. Assim, quando a EC2 ou o API Gateway mudar de endereço a cada sessão do Sandbox, basta informar a URL no PWA sem necessidade de rebuild.
+
+2. **Container do PWA Estático com `nginx:alpine` (Multi-Stage / Zero-Node em Runtime — Issues #53 e #54):**
+   - É **estritamente proibido** rodar `node` ou `npm run dev` na instância EC2 `t3.micro`.
+   - O container `frontend-pwa` utiliza `nginx:alpine` (com build multi-stage caso haja etapa de empacotamento), servindo apenas arquivos estáticos (`HTML/CSS/JS`, `manifest.json`, `sw.js`) com consumo de memória entre **5 MB e 15 MB de RAM**.
+
+3. **CORS Explícito e Isolamento de Loopback (`docker-compose.homolog.yml`):**
+   - `servico-pedidos` e `servico-autenticacao` habilitam middleware de **CORS** configurável via `.env` (`CORS_ALLOWED_ORIGINS`), permitindo chamadas `https://` do PWA e expondo `X-Correlation-ID` e `X-Request-ID`.
+   - No `docker-compose.homolog.yml`, bancos de dados (`postgres:5432`, `postgres-replica:5433`, `redis:6379`), `localstack:4566` e gRPC (`servico-estoque:50051`) permanecem estritamente restritos a **`127.0.0.1`**, expondo externamente apenas as portas HTTP/HTTPS de borda.
+
+### Justificativa
+
+| Critério | `nginx:alpine` Estático + AWS API Gateway HTTPS + URL Runtime | Node/Vite Dev Server na EC2 + HTTP Puro | Domínio Pago + Certbot Let's Encrypt na EC2 |
+|---|---|---|---|
+| **Consumo de RAM na `t3.micro`** | ✅ ~5–15 MB RAM (sem risco de OOM) | ❌ > 300 MB RAM (provoca OOM Killer no PG) | ✅ Baixo |
+| **Service Worker fora de `localhost`** | ✅ Funciona (HTTPS válido de ponta a ponta) | ❌ Bloqueado pelo navegador em `http://<IP>` | ✅ Funciona |
+| **Sobrevive ao IP efêmero do Sandbox** | ✅ Sim (sem rebuild, ajustável em segundos) | ⚠ Exige rebuild se IP hardcoded | ❌ Quebra a cada sessão + rate limit do Let's Encrypt |
+| **Custo financeiro para a equipe** | ✅ R$ 0,00 (100% dentro do AWS Academy / GitHub) | ✅ R$ 0,00 | ❌ Exige compra e gestão de domínio DNS |
+
+### Consequências
+
+- **Positivas:** O Service Worker e o modo Offline-First funcionam em celulares reais e navegadores externos apontando para a nuvem da AWS; consumo de memória da `t3.micro` permanece estável e seguro dentro de 1 GB RAM + 2 GB Swap; zero custo extra e adaptação imediata ao IP efêmero do Sandbox.
+- **Negativas:** A cada nova sessão do AWS Academy Sandbox, o operador deve atualizar o IP da EC2 na integração do API Gateway (ou informar a URL atualizada na tela de login do PWA), procedimento documentado e automatizado no runbook `docs/deploy-aws.md`.
+
+### Alternativas Rejeitadas
+
+- **Executar `npm run dev` (Vite/Node) diretamente na EC2 `t3.micro`:** rejeitado por alto consumo de RAM e CPU, colocando em risco a estabilidade do PostgreSQL primário e da réplica.
+- **Servir o PWA apenas por IP HTTP puro (`http://<EC2_IP>`):** rejeitado porque a especificação W3C de Service Workers proíbe registro em origens não seguras fora de `localhost`, o que inviabilizaria a demonstração do modo Offline-First na nuvem.
+- **Kubernetes (EKS / K3s) na `t3.micro`:** o control plane/kubelet sozinho consumiria quase toda a memória de 1 GB da instância; Docker Compose com `docker-compose.homolog.yml` atende com overhead mínimo.
+

@@ -1,0 +1,28 @@
+# =============================================================================
+# Overlay de DEMONSTRAÇÃO — habilita os endpoints de apoio da demo em aula.
+#
+# ATENÇÃO DE SEGURANÇA:
+#   Com `PERMITIR_REESTOQUE_DEMO="true"` em homologação (porta 8000 pública),
+#   `POST /produtos/reestocar` fica acessível sem autenticação JWT (a feature
+#   flag é a única guarda) e `GET /produtos/dev-tokens` emite tokens de demo.
+#   Use este overlay SOMENTE durante a apresentação e volte para o compose
+#   padrão de homologação ao encerrar.
+#
+# Uso em desenvolvimento local:
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+#
+# Uso em homologação (EC2):
+#   docker compose -f docker-compose.yml -f docker-compose.homolog.yml -f docker-compose.demo.yml up -d
+#   # Ao encerrar a apresentação, reverta para o modo seguro (404 nos endpoints de demo):
+#   docker compose -f docker-compose.yml -f docker-compose.homolog.yml up -d
+# =============================================================================
+
+services:
+  servico-pedidos:
+    environment:
+      PERMITIR_DEV_TOKENS: "true"
+      PERMITIR_REESTOQUE_DEMO: "true"
+
+  servico-estoque:
+    environment:
+      PERMITIR_REESTOQUE_DEMO: "true"

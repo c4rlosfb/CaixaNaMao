@@ -2,19 +2,17 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Instala dependências do sistema necessárias para psycopg2
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# Copia e instala dependências Python antes do código (camada cacheável)
+# asyncpg/bcrypt publicam wheels: não há necessidade de gcc/libpq-dev na imagem.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copia o código do serviço
 COPY . .
 
 EXPOSE 8001
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]
+# Migrations e seed são idempotentes e rodam antes do worker. Para pular
+# (ex.: job de migration separado), defina RUN_MIGRATIONS=false / RUN_SEED_AUTH=false.
+CMD ["sh", "-c", "if [ \"${RUN_MIGRATIONS:-true}\" != \"false\" ]; then alembic upgrade head; fi; if [ \"${RUN_SEED_AUTH:-true}\" != \"false\" ]; then python -m app.seed; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8001"]
