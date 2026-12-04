@@ -1,4 +1,4 @@
-"""Router de produtos — consulta de catálogo e saldos de estoque via gRPC."""
+"""Router de produtos — consulta de catálogo multi-tenant e saldos de estoque via gRPC."""
 
 from __future__ import annotations
 
@@ -11,16 +11,24 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from app.auth.jwt import TokenPayload
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
-from app.schemas.produto import CATALOGO_PRODUTOS, CATALOGO_PRODUTOS_MAP, ProdutoResponse
+from app.dependencies import get_optional_user
+from app.schemas.produto import (
+    CATALOGO_PRODUTOS_MAP,
+    ProdutoResponse,
+    listar_catalogo_por_barraca,
+)
+from app.tenancy import BARRACA_01_ID, BARRACA_02_ID, BARRACA_PADRAO_ID
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/produtos", tags=["produtos"])
 
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
+UsuarioOpcionalDep = Annotated[TokenPayload | None, Depends(get_optional_user)]
 
 
 @router.get(
@@ -40,12 +48,24 @@ async def get_dev_tokens() -> dict[str, str]:
     carlos_id = "11111111-0000-0000-0000-000000000001"
     luan_id = "22222222-0000-0000-0000-000000000002"
     token_carlos = jwt.encode(
-        {"sub": carlos_id, "nome": "Carlos", "exp": exp},
+        {
+            "sub": carlos_id,
+            "nome": "Carlos",
+            "role": "BARRACA",
+            "barraca_id": str(BARRACA_01_ID),
+            "exp": exp,
+        },
         settings.jwt_secret,
         algorithm=settings.jwt_algorithm,
     )
     token_luan = jwt.encode(
-        {"sub": luan_id, "nome": "Luan / Eduardo", "exp": exp},
+        {
+            "sub": luan_id,
+            "nome": "Luan / Eduardo",
+            "role": "BARRACA",
+            "barraca_id": str(BARRACA_02_ID),
+            "exp": exp,
+        },
         settings.jwt_secret,
         algorithm=settings.jwt_algorithm,
     )
@@ -62,20 +82,37 @@ async def get_dev_tokens() -> dict[str, str]:
     response_model=list[ProdutoResponse],
     summary="Lista os produtos do catálogo com saldo atual de estoque",
     description=(
-        "Retorna a lista dos 4 produtos base do catálogo (seed_dev.sql), "
-        "consultando o saldo de estoque atual de cada um via gRPC no servico-estoque."
+        "Retorna os produtos do catálogo filtrados pela barraca do JWT autenticado "
+        "(ou Barraca 01 por padrão sem token, preservando a UI de demonstração), "
+        "consultando o saldo atual de cada item via gRPC no servico-estoque."
     ),
 )
 async def listar_produtos(
     estoque: EstoqueDep,
+    current_user: UsuarioOpcionalDep = None,
+    barraca_id: Annotated[
+        uuid.UUID | None,
+        Query(description="Filtro opcional de barraca (apenas para role ADMIN)"),
+    ] = None,
 ) -> list[ProdutoResponse]:
-    """Retorna os produtos com os saldos atualizados de estoque em tempo real."""
+    """Retorna os produtos do tenant com os saldos atualizados de estoque em tempo real."""
+    if current_user is None:
+        tenant_id: uuid.UUID | None = BARRACA_PADRAO_ID
+    elif current_user.is_admin:
+        tenant_id = barraca_id
+    else:
+        # Usuário BARRACA nunca pode enxergar catálogo de outra barraca.
+        tenant_id = current_user.barraca_id
+
+    itens_catalogo = listar_catalogo_por_barraca(tenant_id)
+
     async def _montar_produto(base: dict) -> ProdutoResponse:
-        resumo = await estoque.consultar_item(base["id"])
+        resumo = await estoque.consultar_item(base["id"], barraca_id=base["barraca_id"])
         qtd_disponivel = resumo.quantidade_disponivel if resumo is not None else 0
         qtd_reservada = resumo.quantidade_reservada if resumo is not None else 0
         return ProdutoResponse(
             id=base["id"],
+            barraca_id=base["barraca_id"],
             nome=base["nome"],
             descricao=base["descricao"],
             preco=base["preco"],
@@ -84,7 +121,7 @@ async def listar_produtos(
             estoque_disponivel=resumo is not None,
         )
 
-    produtos = await asyncio.gather(*[_montar_produto(p) for p in CATALOGO_PRODUTOS])
+    produtos = await asyncio.gather(*[_montar_produto(p) for p in itens_catalogo])
     return list(produtos)
 
 
@@ -96,6 +133,7 @@ async def listar_produtos(
 async def get_produto(
     produto_id: uuid.UUID,
     estoque: EstoqueDep,
+    current_user: UsuarioOpcionalDep = None,
 ) -> ProdutoResponse:
     """Busca um produto no catálogo e seu saldo atual no estoque."""
     base = CATALOGO_PRODUTOS_MAP.get(produto_id)
@@ -105,12 +143,23 @@ async def get_produto(
             detail=f"Produto {produto_id} não encontrado no catálogo",
         )
 
-    resumo = await estoque.consultar_item(produto_id)
+    if (
+        current_user is not None
+        and not current_user.is_admin
+        and base["barraca_id"] != current_user.barraca_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Produto {produto_id} não encontrado no catálogo",
+        )
+
+    resumo = await estoque.consultar_item(produto_id, barraca_id=base["barraca_id"])
     qtd_disponivel = resumo.quantidade_disponivel if resumo is not None else 0
     qtd_reservada = resumo.quantidade_reservada if resumo is not None else 0
 
     return ProdutoResponse(
         id=base["id"],
+        barraca_id=base["barraca_id"],
         nome=base["nome"],
         descricao=base["descricao"],
         preco=base["preco"],

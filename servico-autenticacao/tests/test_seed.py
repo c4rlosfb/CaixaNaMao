@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.models.entities import Barraca, Usuario
-from app.seed import BARRACAS_SEED, executar_seed
+from app.seed import BARRACA_IDS_SEED, BARRACAS_SEED, executar_seed
 
 
 async def test_seed_cria_admin_e_duas_barracas(session_factory, monkeypatch) -> None:
@@ -35,6 +35,7 @@ async def test_seed_cria_admin_e_duas_barracas(session_factory, monkeypatch) -> 
             barraca = await sessao.get(Barraca, usuario.barraca_id)
             assert barraca.nome == nome
             assert barraca.ativa is True
+            assert barraca.id == BARRACA_IDS_SEED[login]
 
 
 async def test_seed_e_idempotente_e_nao_troca_senha_existente(session_factory) -> None:

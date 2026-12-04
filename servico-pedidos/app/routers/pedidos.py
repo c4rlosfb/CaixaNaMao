@@ -1,4 +1,4 @@
-"""Router de pedidos — define os 4 endpoints da arquitetura §3.2."""
+"""Router de pedidos — endpoints online (§3.2) e sincronização offline (ADR-009)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.jwt import TokenPayload
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.clients.sqs_client import SQSClient, get_sqs_client
-from app.dependencies import get_current_user, get_db
+from app.dependencies import get_current_user, get_db, require_barraca
+from app.schemas.cota import SincronizarOfflineRequest, SincronizarOfflineResponse
 from app.schemas.pedido import PedidoCreate, PedidoListResponse, PedidoResponse
 from app.services.pedido_service import PedidoService
 
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/pedidos", tags=["pedidos"])
 # função em default de parâmetro e com a assinatura mais legível.
 SessaoDep = Annotated[AsyncSession, Depends(get_db)]
 UsuarioDep = Annotated[TokenPayload, Depends(get_current_user)]
+BarracaDep = Annotated[TokenPayload, Depends(require_barraca)]
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
 SqsDep = Annotated[SQSClient, Depends(get_sqs_client)]
 
@@ -30,6 +32,31 @@ def _make_service(db: SessaoDep, estoque: EstoqueDep, sqs: SqsDep) -> PedidoServ
 
 
 ServicoDep = Annotated[PedidoService, Depends(_make_service)]
+
+
+@router.post(
+    "/sincronizar-offline",
+    response_model=SincronizarOfflineResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Sincroniza em lote vendas registradas offline contra a cota do terminal",
+    description=(
+        "Processa de forma idempotente as vendas realizadas offline no PWA, abatendo cada "
+        "venda da cota Escrow do terminal via gRPC (`ConfirmarConsumoCota`) e persistindo "
+        "os pedidos com o `pedido_id` UUIDv4 original. Reenvios do mesmo lote retornam "
+        "`SINCRONIZADO_ANTERIORMENTE` sem duplicar pedidos ou debitar estoque duas vezes."
+    ),
+)
+async def sincronizar_offline(
+    payload: SincronizarOfflineRequest,
+    current_user: BarracaDep,
+    service: ServicoDep,
+) -> SincronizarOfflineResponse:
+    assert current_user.barraca_id is not None
+    return await service.sincronizar_offline(
+        vendedor_id=current_user.vendedor_id,
+        barraca_id=current_user.barraca_id,
+        payload=payload,
+    )
 
 
 @router.post(
@@ -46,7 +73,7 @@ ServicoDep = Annotated[PedidoService, Depends(_make_service)]
 )
 async def criar_pedido(
     payload: PedidoCreate,
-    current_user: UsuarioDep,
+    current_user: BarracaDep,
     service: ServicoDep,
     idempotency_key: Annotated[
         str | None,
@@ -56,10 +83,12 @@ async def criar_pedido(
         ),
     ] = None,
 ) -> PedidoResponse:
+    assert current_user.barraca_id is not None
     pedido = await service.criar_pedido(
         vendedor_id=current_user.vendedor_id,
         payload=payload,
         idempotency_key=idempotency_key,
+        barraca_id=current_user.barraca_id,
     )
     return PedidoResponse.model_validate(pedido)
 
@@ -75,7 +104,10 @@ async def get_pedido(
     service: ServicoDep,
 ) -> PedidoResponse:
     pedido = await service.buscar_pedido(
-        pedido_id=pedido_id, vendedor_id=current_user.vendedor_id
+        pedido_id=pedido_id,
+        vendedor_id=current_user.vendedor_id,
+        barraca_id=current_user.barraca_id,
+        is_admin=current_user.is_admin,
     )
     return PedidoResponse.model_validate(pedido)
 
@@ -92,7 +124,10 @@ async def listar_pedidos(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> PedidoListResponse:
     total, pedidos = await service.listar_pedidos(
-        vendedor_id=current_user.vendedor_id, limit=limit, offset=offset
+        vendedor_id=current_user.vendedor_id,
+        limit=limit,
+        offset=offset,
+        barraca_id=current_user.barraca_id,
     )
     return PedidoListResponse(
         total=total,
@@ -113,5 +148,7 @@ async def cancelar_pedido(
     pedido = await service.cancelar_pedido(
         pedido_id=pedido_id,
         vendedor_id=current_user.vendedor_id,
+        barraca_id=current_user.barraca_id,
+        is_admin=current_user.is_admin,
     )
     return PedidoResponse.model_validate(pedido)

@@ -1,0 +1,90 @@
+"""Router administrativo (login mestre — `role == "ADMIN"`).
+
+Permite inspecionar todas as cotas ativas de uma barraca e revogar
+forçadamente a cota de um aparelho perdido ou sem bateria (Escrow Recovery,
+ADR-008 e ADR-009 — issue #52).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, status
+
+from app.auth.jwt import TokenPayload
+from app.clients.estoque_client import EstoqueClient, StatusCota, get_estoque_client
+from app.dependencies import require_admin
+from app.schemas.cota import DevolverCotaResponse, ListarCotasResponse
+from app.services.cota_helpers import (
+    cota_result_para_response,
+    raise_for_cota_status,
+    request_uuid_de_chave,
+)
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+AdminDep = Annotated[TokenPayload, Depends(require_admin)]
+EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
+
+
+@router.get(
+    "/barracas/{barraca_id}/cotas",
+    response_model=ListarCotasResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Lista todas as cotas alocadas em terminais de uma barraca (ADMIN)",
+)
+async def listar_cotas_barraca_admin(
+    barraca_id: uuid.UUID,
+    _admin: AdminDep,
+    estoque: EstoqueDep,
+) -> ListarCotasResponse:
+    resultado = await estoque.listar_cotas_barraca(
+        barraca_id=barraca_id,
+        terminal_id=None,
+    )
+    if not resultado.sucesso:
+        raise_for_cota_status(
+            StatusCota.INDISPONIVEL if resultado.indisponivel else StatusCota.ERRO,
+            resultado.mensagem,
+        )
+    return ListarCotasResponse(
+        cotas=[cota_result_para_response(c) for c in resultado.cotas],
+    )
+
+
+@router.post(
+    "/barracas/{barraca_id}/cotas/{terminal_id}/revogar",
+    response_model=DevolverCotaResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Revoga a cota de um terminal perdido e devolve o saldo à barraca (ADMIN)",
+)
+async def revogar_cota_terminal_admin(
+    barraca_id: uuid.UUID,
+    terminal_id: uuid.UUID,
+    _admin: AdminDep,
+    estoque: EstoqueDep,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            description="Chave idempotente para retry seguro da revogação administrativa",
+        ),
+    ] = None,
+) -> DevolverCotaResponse:
+    resultado = await estoque.devolver_ou_revogar_cota(
+        barraca_id=barraca_id,
+        terminal_id=terminal_id,
+        itens=[],
+        motivo="REVOGACAO_ADMIN",
+        request_uuid=request_uuid_de_chave(idempotency_key),
+    )
+    if not resultado.sucesso:
+        raise_for_cota_status(resultado.status, resultado.mensagem)
+
+    return DevolverCotaResponse(
+        sucesso=True,
+        status=resultado.status.value,
+        mensagem=resultado.mensagem,
+        cotas=[cota_result_para_response(c) for c in resultado.cotas],
+    )

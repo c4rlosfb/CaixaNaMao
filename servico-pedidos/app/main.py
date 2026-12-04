@@ -13,8 +13,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
+from app.config import settings
 from app.db import dispose_engine
-from app.routers import pedidos, produtos
+from app.routers import admin, cotas, pedidos, produtos
 from app.telemetry import CorrelationMiddleware, configurar_logging
 
 configurar_logging()
@@ -49,8 +50,8 @@ app = FastAPI(
 app.add_middleware(CorrelationMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # restringir em produção
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_origins=settings.cors_origins_list,
+    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
     allow_headers=[
         "Authorization",
         "Content-Type",
@@ -64,6 +65,8 @@ app.add_middleware(
 
 app.include_router(pedidos.router)
 app.include_router(produtos.router)
+app.include_router(cotas.router)
+app.include_router(admin.router)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,15 @@ BARRACAS_SEED: tuple[tuple[str, str], ...] = (
     ("Barraca 01 - Carlos & Edu", "barraca01"),
     ("Barraca 02 - Luan", "barraca02"),
 )
+
+# UUIDs canônicos compartilhados com `scripts/seed_dev.sql`,
+# `servico-estoque/app/tenancy.py`, `servico-pedidos/app/tenancy.py` e
+# `frontend-pwa/js/mock_backend.js` para que o `barraca_id` emitido no JWT
+# coincida com o estoque inicial de cada barraca.
+BARRACA_IDS_SEED: dict[str, uuid.UUID] = {
+    "barraca01": uuid.UUID("aaaaaaaa-1111-1111-1111-111111111111"),
+    "barraca02": uuid.UUID("bbbbbbbb-2222-2222-2222-222222222222"),
+}
 
 
 async def _por_login(sessao: AsyncSession, login: str) -> Usuario | None:
@@ -56,7 +66,8 @@ async def executar_seed(sessao: AsyncSession) -> list[str]:
         if await _por_login(sessao, login) is not None:
             continue
 
-        barraca = Barraca(nome=nome, ativa=True)
+        barraca_id = BARRACA_IDS_SEED.get(login)
+        barraca = Barraca(id=barraca_id, nome=nome, ativa=True) if barraca_id else Barraca(nome=nome, ativa=True)
         sessao.add(barraca)
         await sessao.flush()
 

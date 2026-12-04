@@ -42,12 +42,22 @@ class Settings(BaseSettings):
     circuit_breaker_falhas_limite: int = 5
     circuit_breaker_reset_segundos: float = 30.0
 
+    # --- CORS (PWA em HTTPS + localhost) ---
+    # Lista separada por vírgula; "*" mantém dev/testes abertos e em produção
+    # restringe-se via CORS_ALLOWED_ORIGINS (ex.: https://caixanamao.duckdns.org).
+    cors_allowed_origins: str = "*"
+
     # --- Observabilidade ---
     log_level: str = "INFO"
 
     # --- Demonstração / Desenvolvimento ---
     permitir_dev_tokens: bool = False
     permitir_reestoque_demo: bool = False
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Origens permitidas como lista, ignorando entradas vazias."""
+        return [origem.strip() for origem in self.cors_allowed_origins.split(",") if origem.strip()]
 
 
 settings = Settings()
