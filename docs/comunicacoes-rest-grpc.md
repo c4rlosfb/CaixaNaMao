@@ -140,17 +140,47 @@ service EstoqueService {
   rpc CheckAndReserve (ReservaRequest)  returns (ReservaResponse);
   rpc ReleaseReserva  (ReleaseRequest)  returns (ReleaseResponse);
   rpc ConsultarItem   (ItemRequest)     returns (ItemResponse);
+
+  // Padrão Escrow (ADR-008, ADR-009) — Sprint 4, issue #51
+  rpc AlocarCotaTerminal    (AlocarCotaRequest)           returns (AlocarCotaResponse);
+  rpc ConfirmarConsumoCota  (ConfirmarConsumoCotaRequest) returns (ConfirmarConsumoCotaResponse);
+  rpc DevolverOuRevogarCota (DevolverCotaRequest)         returns (DevolverCotaResponse);
+  rpc ListarCotasBarraca    (ListarCotasRequest)          returns (ListarCotasResponse);
 }
 ```
 
 | Mensagem | Campos |
 |---|---|
-| `ReservaRequest` | `item_id` (1, string), `quantidade` (2, int32), `pedido_id` (3, string), `request_uuid` (4, string) |
+| `ReservaRequest` | `item_id` (1, string), `quantidade` (2, int32), `pedido_id` (3, string), `request_uuid` (4, string), `barraca_id` (5, string) |
 | `ReservaResponse` | `sucesso` (1, bool), `status` (2, string), `mensagem` (3, string) |
-| `ReleaseRequest` | `item_id` (1, string), `quantidade` (2, int32), `pedido_id` (3, string) |
+| `ReleaseRequest` | `item_id` (1, string), `quantidade` (2, int32), `pedido_id` (3, string), `barraca_id` (4, string) |
 | `ReleaseResponse` | `sucesso` (1, bool), `mensagem` (2, string) |
-| `ItemRequest` | `item_id` (1, string) |
+| `ItemRequest` | `item_id` (1, string), `barraca_id` (2, string) |
 | `ItemResponse` | `item_id` (1), `nome` (2), `quantidade_disponivel` (3), `quantidade_reservada` (4) |
+
+**Contrato de Escrow (Sprint 4).** As quatro RPCs de cota por terminal estão definidas no contrato
+desde já para que o PWA (issue #53) e o schema multi-tenant (issue #50) sejam construídos contra
+elas. O fluxo detalhado — alocação com lease, consumo idempotente por `pedido_id` e
+devolução/revogação — é documentado junto da implementação do `servico-estoque` (issue #51).
+
+| Mensagem | Campos |
+|---|---|
+| `CotaTerminal` | `item_id` (1), `terminal_id` (2), `quantidade_alocada` (3, int32), `expira_em` (4, string RFC 3339) |
+| `ItemQuantidade` | `item_id` (1), `quantidade` (2, int32) |
+| `AlocarCotaRequest` | `barraca_id` (1), `terminal_id` (2), `itens` (3, repeated `ItemQuantidade`), `request_uuid` (4), `ttl_segundos` (5, int32) |
+| `AlocarCotaResponse` | `sucesso` (1), `status` (2), `mensagem` (3), `cotas` (4, repeated `CotaTerminal`) |
+| `ConfirmarConsumoCotaRequest` | `barraca_id` (1), `terminal_id` (2), `itens` (3, repeated `ItemQuantidade`), `pedido_id` (4, chave de idempotência), `request_uuid` (5) |
+| `ConfirmarConsumoCotaResponse` | `sucesso` (1), `status` (2), `mensagem` (3), `ja_processado` (4, bool), `cotas` (5, repeated `CotaTerminal`) |
+| `DevolverCotaRequest` | `barraca_id` (1), `terminal_id` (2), `itens` (3, repeated `ItemQuantidade`, vazio = cota inteira), `motivo` (4), `request_uuid` (5) |
+| `DevolverCotaResponse` | `sucesso` (1), `status` (2), `mensagem` (3), `cotas` (4, repeated `CotaTerminal`) |
+| `ListarCotasRequest` | `barraca_id` (1), `terminal_id` (2 — vazio = todos os terminais da barraca) |
+| `ListarCotasResponse` | `cotas` (1, repeated `CotaTerminal`) |
+
+Status possíveis: `CONFIRMADO`, `ESTOQUE_INSUFICIENTE`, `ESTOQUE_BLOQUEADO` (alocação);
+`CONFIRMADO`, `JA_PROCESSADO`, `COTA_INSUFICIENTE` (consumo); `CONFIRMADO`,
+`COTA_NAO_ENCONTRADA` (devolução). `motivo` distingue `DEVOLUCAO_VOLUNTARIA` de `REVOGACAO_ADMIN`
+no ledger `movimentacoes`. Item inexistente continua saindo como `NOT_FOUND` e entrada inválida
+como `INVALID_ARGUMENT`, igual às RPCs da Sprint 2.
 
 Todas as RPCs são **unárias**. Os números de campo acima são verificados automaticamente por
 `tests/integracao/test_contrato_estoque.py`: renumerar um campo não quebra a compilação do proto,
