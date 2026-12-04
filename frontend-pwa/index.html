@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>CaixaNaMão — PWA Offline-First</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Barra superior permanente -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon">⚡</div>
+        <div>
+          <h1 class="brand-title">CaixaNaMão PWA</h1>
+          <p class="brand-sub">Offline-First • Padrão Escrow &amp; IndexedDB</p>
+        </div>
+      </div>
+
+      <div class="status-bar">
+        <span id="badge-conectividade" class="badge badge-online">🟢 ONLINE</span>
+        <button id="btn-toggle-offline" type="button" class="btn btn-outline btn-sm">
+          Forçar Modo Offline
+        </button>
+        <span id="badge-fila-sync" class="badge badge-pending">
+          Fila de Sync: 0 vendas pendentes
+        </span>
+        <span id="badge-terminal-curto" class="badge mono" title="Identidade persistente do aparelho (terminal_id)">
+          TID: --------
+        </span>
+        <span id="badge-usuario" class="badge hidden"></span>
+        <button id="btn-sair" type="button" class="btn btn-outline btn-sm hidden">Sair</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ===================================================================== -->
+    <!-- TELA 1: Login & Configuracao de Endpoint (Sandbox-Ready)              -->
+    <!-- ===================================================================== -->
+    <section id="tela-login" class="login-wrapper">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Acessar Terminal ou Painel ADMIN</h2>
+            <p class="card-subtitle">Login compartilhado por barraca ou credencial mestre ADMIN</p>
+          </div>
+        </div>
+
+        <form id="form-login">
+          <div class="form-group">
+            <label class="form-label" for="login-usuario">Login (Barraca ou ADMIN)</label>
+            <input id="login-usuario" class="input" type="text" autocomplete="username" placeholder="ex: barraca01 ou admin" required />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="login-senha">Senha</label>
+            <input id="login-senha" class="input" type="password" autocomplete="current-password" placeholder="••••••" required />
+          </div>
+
+          <details id="detalhes-endpoint">
+            <summary>URL da API Backend (configurável em runtime para EC2 / API Gateway)</summary>
+            <div class="form-group">
+              <label class="form-label" for="input-api-url">URL Base da API HTTPS/HTTP</label>
+              <div class="row-inline">
+                <input id="input-api-url" class="input mono" type="url" placeholder="https://xxxx.execute-api.us-east-1.amazonaws.com" style="flex:1;" />
+                <button id="btn-salvar-api-url" type="button" class="btn btn-outline btn-sm">Salvar</button>
+                <button id="btn-testar-health" type="button" class="btn btn-outline btn-sm">Testar /health</button>
+              </div>
+              <p id="status-health" class="card-subtitle" style="margin-top:6px;"></p>
+            </div>
+          </details>
+
+          <div class="form-group">
+            <label class="checkbox-row">
+              <input id="chk-modo-demo" type="checkbox" />
+              <span>
+                <strong>Modo Demo Local (Backend Simulado)</strong> — opcional para testar offline, 2 barracas e ADMIN sem servidor conectado (<code>barraca01/123456</code>, <code>barraca02/123456</code>, <code>admin/admin123</code>).
+              </span>
+            </label>
+          </div>
+
+          <button id="btn-entrar" type="submit" class="btn btn-primary btn-full">Entrar</button>
+        </form>
+
+        <div class="alert alert-info" style="margin-top:14px; margin-bottom:0;">
+          <strong>terminal_id deste aparelho:</strong>
+          <span id="login-terminal-id" class="mono"></span><br />
+          <span style="color:var(--text-muted);">Mantido fixo no IndexedDB mesmo após logout/login para isolar cotas Escrow por dispositivo.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TELA 2: PDV da Barraca (Operacao Online & Offline)                    -->
+    <!-- ===================================================================== -->
+    <section id="tela-pdv" class="hidden">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-header">
+          <div>
+            <h2 id="pdv-titulo-barraca" class="card-title">PDV da Barraca</h2>
+            <p class="card-subtitle">
+              Vendas consomem exclusivamente a <strong>cota_local_disponivel</strong> no IndexedDB quando offline (zero conflito).
+            </p>
+          </div>
+          <div class="row-inline">
+            <button id="btn-atualizar-catalogo" type="button" class="btn btn-outline btn-sm">
+              🔄 Atualizar Catálogo
+            </button>
+            <button id="btn-abrir-modal-cota" type="button" class="btn btn-primary btn-sm">
+              📥 Puxar Cota para este Aparelho
+            </button>
+            <button id="btn-devolver-cota" type="button" class="btn btn-warning btn-sm">
+              📤 Devolver Cota Restante
+            </button>
+            <button id="btn-sincronizar-agora" type="button" class="btn btn-success btn-sm">
+              🔄 Sincronizar Agora
+            </button>
+          </div>
+        </div>
+
+        <div id="aviso-offline-pdv" class="alert alert-warn hidden">
+          🟠 <strong>Modo Offline ativo:</strong> operações de rede (Puxar Cota, Devolver Cota, Atualizar) estão bloqueadas, mas você pode vender normalmente usando a <strong>Cota Local</strong> alocada neste aparelho.
+        </div>
+
+        <div class="grid-2">
+          <!-- Catalogo -->
+          <div>
+            <h3 class="card-title" style="margin-bottom:10px;">Catálogo &amp; Cotas Locais</h3>
+            <div id="pdv-catalogo" class="grid-products"></div>
+          </div>
+
+          <!-- Carrinho -->
+          <div class="card" style="background:var(--bg-card);">
+            <div class="card-header">
+              <h3 class="card-title">Venda Atual</h3>
+              <button id="btn-limpar-carrinho" type="button" class="btn btn-outline btn-sm">Limpar</button>
+            </div>
+            <div id="pdv-carrinho" class="cart-list">
+              <p class="card-subtitle">Nenhum item selecionado.</p>
+            </div>
+            <div class="cart-total">
+              <span>Total</span>
+              <span id="pdv-total-carrinho">R$ 0,00</span>
+            </div>
+            <button id="btn-confirmar-venda" type="button" class="btn btn-success btn-full" disabled>
+              Confirmar Venda (Abate Cota Local)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fila de Sync Offline -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Fila de Sincronização Offline (IndexedDB)</h3>
+            <p class="card-subtitle">
+              Cada venda gera um <code>pedido_id</code> UUIDv4 idempotente e registra o <code>X-Correlation-ID</code> ao sincronizar.
+            </p>
+          </div>
+          <button id="btn-limpar-sincronizadas" type="button" class="btn btn-outline btn-sm">
+            Limpar Sincronizadas
+          </button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Horário</th>
+                <th>pedido_id (UUIDv4)</th>
+                <th>Itens</th>
+                <th>Total</th>
+                <th>Status</th>
+                <th>X-Correlation-ID</th>
+              </tr>
+            </thead>
+            <tbody id="tabela-fila-sync"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TELA 3: Painel do Login Mestre (ADMIN)                                -->
+    <!-- ===================================================================== -->
+    <section id="tela-admin" class="hidden">
+      <div class="tabs">
+        <button id="tab-admin-barracas" type="button" class="tab-btn active">Gestão de Barracas</button>
+        <button id="tab-admin-escrow" type="button" class="tab-btn">Escrow Recovery (Cotas Presas)</button>
+      </div>
+
+      <!-- Aba 1: Gestao de Barracas -->
+      <div id="admin-pane-barracas" class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Gestão de Barracas e Credenciais Compartilhadas</h2>
+            <p class="card-subtitle">Criar barracas, ativar/desativar acesso e redefinir senha (<code>/auth/admin/barracas</code>)</p>
+          </div>
+          <button id="btn-admin-recarregar-barracas" type="button" class="btn btn-outline btn-sm">Atualizar Lista</button>
+        </div>
+
+        <form id="form-criar-barraca" class="row-inline" style="margin-bottom:16px;">
+          <input id="admin-nova-barraca-nome" class="input" type="text" placeholder="Nome (ex: Barraca 03 - Praia)" required style="flex:1.4; min-width:180px;" />
+          <input id="admin-nova-barraca-login" class="input" type="text" placeholder="Login (ex: barraca03)" required style="flex:1; min-width:130px;" />
+          <input id="admin-nova-barraca-senha" class="input" type="password" minlength="8" placeholder="Senha inicial (mín. 8 chars)" required style="flex:1; min-width:130px;" />
+          <button type="submit" class="btn btn-primary">+ Criar Barraca</button>
+        </form>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Barraca</th>
+                <th>Login</th>
+                <th>ID</th>
+                <th>Status</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="tabela-admin-barracas"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Aba 2: Escrow Recovery -->
+      <div id="admin-pane-escrow" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Recuperação de Cotas Presas (Escrow Recovery)</h2>
+            <p class="card-subtitle">
+              Devolve cotas de terminais quebrados ou sem bateria ao estoque disponível da barraca.
+            </p>
+          </div>
+        </div>
+
+        <div class="row-inline" style="margin-bottom:14px;">
+          <select id="admin-select-barraca" class="select" style="max-width:340px;"></select>
+          <button id="btn-admin-buscar-cotas" type="button" class="btn btn-primary btn-sm">
+            Consultar Cotas Alocadas
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>terminal_id</th>
+                <th>Item</th>
+                <th>Qtd Alocada</th>
+                <th>Expira em</th>
+                <th>Ação</th>
+              </tr>
+            </thead>
+            <tbody id="tabela-admin-cotas"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal para Puxar Cota para este Aparelho -->
+  <div id="modal-cota" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">📥 Puxar Cota para este Aparelho</h3>
+          <p class="card-subtitle">Reserva estoque da barraca exclusivamente para este <code>terminal_id</code></p>
+        </div>
+        <button id="btn-fechar-modal-cota" type="button" class="btn btn-outline btn-sm">✕</button>
+      </div>
+      <div id="modal-cota-lista"></div>
+      <div class="row-inline" style="justify-content:flex-end; margin-top:14px;">
+        <button id="btn-cancelar-modal-cota" type="button" class="btn btn-outline btn-sm">Cancelar</button>
+        <button id="btn-confirmar-alocar-cota" type="button" class="btn btn-primary">Confirmar Alocação</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
