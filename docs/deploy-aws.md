@@ -142,6 +142,28 @@ bash scripts/deploy.sh
   bash scripts/deploy.sh --down
   ```
 
+### 5.3 Inicialização Automática no Boot (Auto-Start via systemd)
+Para que a stack de containers inicie de forma transparente e 100% autônoma toda vez que a instância EC2 for ligada ou reiniciada (eliminando a necessidade de subir manualmente via SSH):
+
+1. **Pré-requisitos obrigatórios:**
+   - Ter executado `bash scripts/deploy.sh` pelo menos uma vez para gerar o arquivo `.env` na raiz do repositório (`ConditionPathExists` exige `.env` presente);
+   - Docker Compose **$\ge$ 2.24** (necessário para a diretiva `!override` do `docker-compose.homolog.yml`).
+2. **Instalação do serviço:**
+   ```bash
+   bash scripts/setup_autostart.sh
+   ```
+   O instalador preenche automaticamente usuário e diretório do clone na unit, copia para `/etc/systemd/system/caixanamao.service`, executa `systemctl enable --now` e valida a unit.
+3. **Funcionamento:**
+   - O serviço `caixanamao.service` aguarda o daemon do Docker e a conectividade de rede (`network-online.target`).
+   - Define `COMPOSE_FILE=docker-compose.yml:docker-compose.homolog.yml` (mantendo exatamente o isolamento de portas em `127.0.0.1` e `PERMITIR_DEV_TOKENS=false`) e sobe os mesmos serviços do `deploy.sh` (sem `localstack`, preservando memória na `t3.micro`).
+   - Quando `scripts/duckdns_update.sh` estiver configurado com `DUCKDNS_TOKEN` no `.env`, o `ExecStartPre` atualiza o domínio `caixanamao.duckdns.org` durante o boot.
+4. **Diagnóstico e verificação:**
+   ```bash
+   sudo systemd-analyze verify /etc/systemd/system/caixanamao.service
+   systemctl status caixanamao.service --no-pager
+   journalctl -u caixanamao.service -n 50 --no-pager
+   ```
+
 ---
 
 ## 6. Roteiro de Validação e Evidências

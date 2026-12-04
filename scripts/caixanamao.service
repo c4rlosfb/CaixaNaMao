@@ -1,0 +1,25 @@
+[Unit]
+Description=CaixaNaMao Docker Compose Stack (Homologacao)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+ConditionPathExists=__WORKDIR__/.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=__USER__
+WorkingDirectory=__WORKDIR__
+# IMPORTANTE: mantem exatamente o mesmo conjunto de arquivos do scripts/deploy.sh.
+# Nao simplificar para o compose base, pois o overlay de homologacao isola
+# Postgres/Redis/gRPC em 127.0.0.1 e desliga PERMITIR_DEV_TOKENS=true.
+Environment=COMPOSE_FILE=docker-compose.yml:docker-compose.homolog.yml
+# Atualiza o DuckDNS no boot quando configurado (prefixo '-' evita travar o boot se opcional/indisponivel).
+ExecStartPre=-/bin/bash -c 'if [ -x "__WORKDIR__/scripts/duckdns_update.sh" ] && grep -Eq "^DUCKDNS_TOKEN=.+" "__WORKDIR__/.env"; then "__WORKDIR__/scripts/duckdns_update.sh"; fi'
+# Mesma lista enxuta de servicos do deploy.sh (evita subir localstack sem necessidade na t3.micro).
+ExecStart=/usr/bin/docker compose up -d postgres replicacao-init postgres-replica redis servico-estoque servico-pedidos
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
