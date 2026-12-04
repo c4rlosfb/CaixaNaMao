@@ -17,7 +17,7 @@ Environment=COMPOSE_FILE=docker-compose.yml:docker-compose.homolog.yml
 # Atualiza o DuckDNS no boot quando configurado (prefixo '-' evita travar o boot se opcional/indisponivel).
 ExecStartPre=-/bin/bash -c 'if [ -x "__WORKDIR__/scripts/duckdns_update.sh" ] && grep -Eq "^DUCKDNS_TOKEN=.+" "__WORKDIR__/.env"; then "__WORKDIR__/scripts/duckdns_update.sh"; fi'
 # Mesma lista enxuta de servicos do deploy.sh (evita subir localstack sem necessidade na t3.micro).
-ExecStart=/usr/bin/docker compose up -d postgres replicacao-init postgres-replica redis servico-estoque servico-pedidos
+ExecStart=/usr/bin/docker compose up -d postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos frontend-pwa
 ExecStop=/usr/bin/docker compose stop
 TimeoutStartSec=300
 
