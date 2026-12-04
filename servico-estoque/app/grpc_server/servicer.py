@@ -33,6 +33,7 @@ from app.services.estoque_service import (
     StatusLiberacao,
     StatusReserva,
 )
+from app.tenancy import BARRACA_PADRAO_ID
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,12 @@ def criar_servicer(
             request_uuid = await _uuid_valido(
                 request.request_uuid or str(uuid.uuid4()), "request_uuid", context
             )
+            # Contrato: barraca_id vazio = barraca default legada (Sprint 3).
+            barraca_id = (
+                await _uuid_valido(request.barraca_id, "barraca_id", context)
+                if request.barraca_id
+                else BARRACA_PADRAO_ID
+            )
             if request.quantidade <= 0:
                 await context.abort(
                     grpc.StatusCode.INVALID_ARGUMENT, "quantidade deve ser maior que zero"
@@ -83,6 +90,7 @@ def criar_servicer(
                     quantidade=request.quantidade,
                     pedido_id=pedido_id,
                     request_uuid=request_uuid,
+                    barraca_id=barraca_id,
                 )
 
             if resultado.status is StatusReserva.ITEM_NAO_ENCONTRADO:
@@ -101,6 +109,11 @@ def criar_servicer(
         async def ReleaseReserva(self, request, context):
             item_id = await _uuid_valido(request.item_id, "item_id", context)
             pedido_id = await _uuid_valido(request.pedido_id, "pedido_id", context)
+            barraca_id = (
+                await _uuid_valido(request.barraca_id, "barraca_id", context)
+                if request.barraca_id
+                else BARRACA_PADRAO_ID
+            )
             if request.quantidade <= 0:
                 await context.abort(
                     grpc.StatusCode.INVALID_ARGUMENT, "quantidade deve ser maior que zero"
@@ -113,6 +126,7 @@ def criar_servicer(
                     quantidade=request.quantidade,
                     pedido_id=pedido_id,
                     request_uuid=uuid.uuid4(),  # token exclusivo por operação (ADR-004)
+                    barraca_id=barraca_id,
                 )
 
             if resultado.status is StatusLiberacao.QUANTIDADE_INVALIDA:
@@ -124,10 +138,15 @@ def criar_servicer(
 
         async def ConsultarItem(self, request, context):
             item_id = await _uuid_valido(request.item_id, "item_id", context)
+            barraca_id = (
+                await _uuid_valido(request.barraca_id, "barraca_id", context)
+                if request.barraca_id
+                else BARRACA_PADRAO_ID
+            )
 
             async with session_factory() as session:
                 servico = EstoqueService(session, lock_manager, publisher)
-                resumo = await servico.consultar(item_id)
+                resumo = await servico.consultar(item_id, barraca_id)
 
             if resumo is None:
                 await context.abort(

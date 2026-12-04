@@ -31,6 +31,7 @@ from app.models.enums import TipoMovimentacao
 from app.models.item import Item
 from app.repositories.estoque_repository import EstoqueRepository
 from app.telemetry import get_correlation_id, get_request_id
+from app.tenancy import BARRACA_PADRAO_ID
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ class EstoqueService:
         quantidade: int,
         pedido_id: uuid.UUID,
         request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
     ) -> ResultadoReserva:
         # 0. Entrada inválida nunca chega ao banco (quantidade negativa aumentaria o saldo).
         if not quantidade_valida(quantidade):
@@ -153,7 +155,7 @@ class EstoqueService:
         # 1. Idempotência por ITEM: retry do mesmo pedido/item não reserva duas
         #    vezes. O pedido pode ter vários itens (um CheckAndReserve por item).
         reserva_existente = await self._repo.buscar_movimentacao(
-            pedido_id, TipoMovimentacao.RESERVA, item_id
+            pedido_id, TipoMovimentacao.RESERVA, item_id, barraca_id
         )
         if reserva_existente is not None:
             if reserva_existente.quantidade != quantidade:
@@ -166,7 +168,7 @@ class EstoqueService:
                     StatusReserva.CONFLITO_IDEMPOTENCIA,
                     "Item já reservado neste pedido com quantidade diferente",
                 )
-            item = await self._repo.buscar_item(item_id)
+            item = await self._repo.buscar_item(item_id, barraca_id)
             logger.info("Reserva idempotente (pedido %s, item %s já reservado)", pedido_id, item_id)
             return ResultadoReserva(
                 StatusReserva.CONFIRMADO,
@@ -197,10 +199,10 @@ class EstoqueService:
         precisa_liberar_lock = True
         try:
             async with self._lock.manter_vivo(item_id, request_uuid):
-                item = await self._repo.reservar_atomico(item_id, quantidade)
+                item = await self._repo.reservar_atomico(item_id, quantidade, barraca_id)
                 if item is None:
                     await self._session.rollback()
-                    if await self._repo.buscar_item(item_id) is None:
+                    if await self._repo.buscar_item(item_id, barraca_id) is None:
                         return ResultadoReserva(
                             StatusReserva.ITEM_NAO_ENCONTRADO, f"Item {item_id} não encontrado"
                         )
@@ -209,7 +211,7 @@ class EstoqueService:
                         f"Saldo insuficiente para reservar {quantidade} unidade(s) do item {item_id}",
                     )
                 await self._repo.registrar_movimentacao(
-                    item_id, TipoMovimentacao.RESERVA, quantidade, pedido_id
+                    item_id, TipoMovimentacao.RESERVA, quantidade, pedido_id, barraca_id
                 )
                 # 3.5 Reconfere a posse imediatamente antes do COMMIT: se o lease
                 #     foi perdido (TTL vencido sem renovação, Redis reiniciado,
@@ -231,7 +233,7 @@ class EstoqueService:
             # ser o mesmo E a quantidade tem de bater.
             await self._session.rollback()
             existente = await self._repo.buscar_movimentacao(
-                pedido_id, TipoMovimentacao.RESERVA, item_id
+                pedido_id, TipoMovimentacao.RESERVA, item_id, barraca_id
             )
             if existente is None:
                 logger.exception(
@@ -250,7 +252,7 @@ class EstoqueService:
                 pedido_id,
                 item_id,
             )
-            item = await self._repo.buscar_item(item_id)
+            item = await self._repo.buscar_item(item_id, barraca_id)
             return ResultadoReserva(
                 StatusReserva.CONFIRMADO,
                 "Reserva já registrada para este item do pedido (idempotente)",
@@ -283,6 +285,7 @@ class EstoqueService:
         quantidade: int,
         pedido_id: uuid.UUID,
         request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
     ) -> ResultadoLiberacao:
         if not quantidade_valida(quantidade):
             logger.warning("Liberação recusada: quantidade inválida (%r)", quantidade)
@@ -293,7 +296,7 @@ class EstoqueService:
 
         if (
             await self._repo.buscar_movimentacao(
-                pedido_id, TipoMovimentacao.LIBERACAO, item_id
+                pedido_id, TipoMovimentacao.LIBERACAO, item_id, barraca_id
             )
             is not None
         ):
@@ -304,7 +307,7 @@ class EstoqueService:
             )
 
         reserva = await self._repo.buscar_movimentacao(
-            pedido_id, TipoMovimentacao.RESERVA, item_id
+            pedido_id, TipoMovimentacao.RESERVA, item_id, barraca_id
         )
         if reserva is None:
             return ResultadoLiberacao(
@@ -334,7 +337,7 @@ class EstoqueService:
         precisa_liberar_lock = True
         try:
             async with self._lock.manter_vivo(item_id, request_uuid):
-                item = await self._repo.liberar_atomico(item_id, quantidade)
+                item = await self._repo.liberar_atomico(item_id, quantidade, barraca_id)
                 if item is None:
                     await self._session.rollback()
                     return ResultadoLiberacao(
@@ -342,7 +345,7 @@ class EstoqueService:
                         "Saldo reservado insuficiente para liberar a quantidade informada",
                     )
                 await self._repo.registrar_movimentacao(
-                    item_id, TipoMovimentacao.LIBERACAO, quantidade, pedido_id
+                    item_id, TipoMovimentacao.LIBERACAO, quantidade, pedido_id, barraca_id
                 )
                 if not await self._posse_confirmada(item_id, request_uuid):
                     precisa_liberar_lock = False
@@ -358,7 +361,7 @@ class EstoqueService:
             # só devolve JA_APLICADA se a linha existente for deste item.
             await self._session.rollback()
             existente = await self._repo.buscar_movimentacao(
-                pedido_id, TipoMovimentacao.LIBERACAO, item_id
+                pedido_id, TipoMovimentacao.LIBERACAO, item_id, barraca_id
             )
             if existente is None:
                 logger.exception(
@@ -385,8 +388,10 @@ class EstoqueService:
     # ------------------------------------------------------------------
     # Consulta
     # ------------------------------------------------------------------
-    async def consultar(self, item_id: uuid.UUID) -> ItemResumo | None:
-        item = await self._repo.buscar_item(item_id)
+    async def consultar(
+        self, item_id: uuid.UUID, barraca_id: uuid.UUID = BARRACA_PADRAO_ID
+    ) -> ItemResumo | None:
+        item = await self._repo.buscar_item(item_id, barraca_id)
         return ItemResumo.de_item(item) if item is not None else None
 
     # ------------------------------------------------------------------

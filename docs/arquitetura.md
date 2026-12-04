@@ -219,15 +219,34 @@ service EstoqueService {
 > posse antes do `COMMIT`, cenários de falha e limitações conhecidas:
 > [`docs/consistencia-exclusao-mutua.md`](consistencia-exclusao-mutua.md).
 
-**Modelo de dados (`estoque_db`):**
+**Modelo de dados (`estoque_db` — migrations Alembic `0001` + `0002`):**
 
 ```
-itens (id UUID PK, nome TEXT, descricao TEXT, preco NUMERIC,
-       quantidade_disponivel INT, quantidade_reservada INT,
+itens (id UUID PK, barraca_id UUID NOT NULL, nome TEXT, descricao TEXT, preco NUMERIC,
+       quantidade_disponivel INT CHECK >= 0, quantidade_reservada INT CHECK >= 0,
        atualizado_em TIMESTAMPTZ)
-movimentacoes (id UUID PK, item_id UUID FK, tipo TEXT,
-               quantidade INT, pedido_id UUID, criado_em TIMESTAMPTZ)
+       índice idx_itens_barraca_id (barraca_id, id)
+
+movimentacoes (id UUID PK, barraca_id UUID NOT NULL, item_id UUID FK -> itens(id),
+               tipo TEXT, quantidade INT, pedido_id UUID, criado_em TIMESTAMPTZ)
+               UNIQUE (pedido_id, item_id, tipo)   -- idempotência do ledger
+               índice ix_movimentacoes_barraca_id (barraca_id)
+
+cotas_terminais (id UUID PK, barraca_id UUID NOT NULL,
+                 item_id UUID FK -> itens(id), terminal_id UUID NOT NULL,
+                 quantidade_alocada INT NOT NULL CHECK >= 0,
+                 expira_em TIMESTAMPTZ NOT NULL,
+                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())
+                 UNIQUE (barraca_id, item_id, terminal_id)  -- UPSERT de cota
+                 índice ix_cotas_terminais_barraca_terminal (barraca_id, terminal_id)
+                 índice ix_cotas_terminais_expira_em (expira_em)
 ```
+
+> Multi-tenancy (ADR-008 / issue #50): `barraca_id` é obrigatório em `itens` e
+> `movimentacoes`; toda query do repositório filtra pelo tenant. `cotas_terminais`
+> implementa o escrow local por terminal do ADR-009 (issue #51 consome a tabela).
+> As migrations rodam no startup do container (`RUN_MIGRATIONS=true`) e são
+> replicadas via WAL streaming para a `postgres-replica` (ADR-007).
 
 ---
 

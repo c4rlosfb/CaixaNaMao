@@ -24,8 +24,8 @@ def criar_router_demo(
         "/reestocar",
         summary="Restaura os saldos padrão para demonstração",
         description=(
-            "Reset de demonstração (não é auditoria): restaura os 4 itens do catálogo "
-            "para o estado inicial sem apagar locks ativos no Redis."
+            "Reset de demonstração (não é auditoria): restaura os 6 itens das duas "
+                        "barracas para o estado inicial sem apagar locks ativos no Redis."
         ),
     )
     async def reestocar() -> dict[str, str]:
