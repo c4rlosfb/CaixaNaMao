@@ -269,3 +269,68 @@ async def test_estoque_client_consultar_item_cenarios(monkeypatch: pytest.Monkey
     assert await cliente.consultar_item(item_id) is None
 
 
+# ---------------------------------------------------------------------------
+# POST /produtos/reestocar (Ação do botão de reestoque da UI)
+# ---------------------------------------------------------------------------
+
+async def test_reestocar_produtos_desabilitado_por_padrao(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sem a flag PERMITIR_REESTOQUE_DEMO, POST /produtos/reestocar deve responder 404."""
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", False)
+    response = await client.post("/produtos/reestocar")
+    assert response.status_code == 404
+
+
+async def test_reestocar_produtos_sucesso(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifica URL, método POST e resposta 200 quando PERMITIR_REESTOQUE_DEMO=True."""
+    import urllib.request
+
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
+    monkeypatch.setattr(settings, "estoque_http_url", "http://estoque-teste:8002/")
+
+    requisicao_capturada = {}
+    mock_resp = MagicMock()
+    mock_resp.read.return_value = b'{"status": "ok"}'
+    mock_resp.__enter__.return_value = mock_resp
+
+    def _fake_urlopen(req, timeout=5.0):
+        requisicao_capturada["url"] = req.full_url
+        requisicao_capturada["method"] = req.get_method()
+        return mock_resp
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    response = await client.post("/produtos/reestocar")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert requisicao_capturada == {
+        "url": "http://estoque-teste:8002/reestocar",
+        "method": "POST",
+    }
+
+
+async def test_reestocar_produtos_falha_sem_vazamento(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Erro interno no estoque responde 500 com mensagem genérica, sem expor host/socket."""
+    import urllib.request
+
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
+
+    def _fail(req, timeout=5.0):
+        raise OSError("host=estoque-interno-secreto:8002 conexao recusada")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+
+    response = await client.post("/produtos/reestocar")
+    assert response.status_code == 500
+    for vazamento in ("estoque-interno-secreto", "8002", "conexao recusada"):
+        assert vazamento not in response.text
+
+

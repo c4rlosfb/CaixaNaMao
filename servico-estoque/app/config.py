@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # --- Observabilidade ---
     log_level: str = "INFO"
 
+    # --- Demonstração / Desenvolvimento ---
+    permitir_reestoque_demo: bool = False
+
 
 settings = Settings()
 

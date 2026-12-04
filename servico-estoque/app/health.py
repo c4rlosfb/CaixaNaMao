@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.demo import criar_router_demo
 from app.telemetry import CorrelationMiddleware
 
 logger = logging.getLogger(__name__)
@@ -64,5 +65,7 @@ def criar_app_health(
             return {"status": "indisponivel", "servico": "servico-estoque", "detalhes": problemas}
 
         return {"status": "ok", "servico": "servico-estoque"}
+
+    app.include_router(criar_router_demo(session_factory=session_factory))
 
     return app

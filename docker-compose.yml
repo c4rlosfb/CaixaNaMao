@@ -160,11 +160,13 @@ services:
       DATABASE_URL: postgresql+asyncpg://pedidos_user:${PEDIDOS_DB_PASSWORD:-pedidos_pass}@postgres:5432/pedidos_db
       ESTOQUE_GRPC_HOST: servico-estoque
       ESTOQUE_GRPC_PORT: 50051
+      ESTOQUE_HTTP_URL: http://servico-estoque:8002
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
       AWS_ENDPOINT_URL: http://localstack:4566
       SQS_QUEUE_PEDIDOS: caixanamao-pedidos-criados
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}
+      PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
     volumes:
       - ./servico-pedidos/static:/app/static:ro
     depends_on:
@@ -203,6 +205,7 @@ services:
       AWS_ENDPOINT_URL: http://localstack:4566
       SQS_QUEUE_ESTOQUE: caixanamao-estoque-atualizado
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
     depends_on:
       postgres:
         condition: service_healthy
