@@ -57,6 +57,7 @@ if [ ! -f .env ]; then
     sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(gerar_segredo)|" .env
     sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(gerar_segredo)|" .env
     sed -i "s|^REPLICATION_PASSWORD=.*|REPLICATION_PASSWORD=$(gerar_segredo)|" .env
+    sed -i "s|^INTERNAL_AUDIT_TOKEN=.*|INTERNAL_AUDIT_TOKEN=$(gerar_segredo)|" .env
     echo "    .env criado (não versionado). Para trocar valores: edite .env e rode de novo."
 else
     echo "==> usando o .env existente"

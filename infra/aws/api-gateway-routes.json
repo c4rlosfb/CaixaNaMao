@@ -31,7 +31,13 @@
       "requestParameters": {
         "overwrite:path": "$request.path"
       },
-      "routes": ["ANY /auth", "ANY /auth/{proxy+}"]
+      "routes": [
+        "ANY /auth",
+        "ANY /auth/{proxy+}",
+        "ANY /auth/oauth/{proxy+}",
+        "ANY /audit",
+        "ANY /audit/{proxy+}"
+      ]
     },
     {
       "name": "servico-pedidos",

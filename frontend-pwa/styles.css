@@ -558,3 +558,71 @@ details > summary {
   width: 90px;
   text-align: center;
 }
+
+/* --- OAuth 2.0 (PKCE) & Painel de Auditoria (Issue #64) --- */
+.oauth-box {
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(59, 130, 246, 0.28);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+
+.oauth-label {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  margin: 0 0 10px;
+}
+
+.oauth-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.btn-oauth {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #fff;
+  border: 1px solid rgba(147, 197, 253, 0.35);
+  font-weight: 600;
+}
+
+.btn-oauth:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.badge-oauth {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.4);
+}
+
+.audit-filters {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1.2fr auto;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 780px) {
+  .audit-filters {
+    grid-template-columns: 1fr;
+  }
+}

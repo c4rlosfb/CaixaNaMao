@@ -27,7 +27,51 @@ function criarEstadoInicial() {
     ],
     cotas: [], // { barraca_id, terminal_id, item_id, quantidade_alocada, expira_em }
     pedidos: [],
+    audit_logs: [
+      {
+        id: gerarUUID(),
+        criado_em: new Date(Date.now() - 180000).toISOString(),
+        actor_nome: "Luan Dias (Demo)",
+        actor_email: "luan.demo@caixanamao.local",
+        oauth_provider: "google",
+        auth_method: "oauth2",
+        role: "BARRACA",
+        barraca_id: b1,
+        terminal_id: "demo-terminal-01",
+        servico_origem: "servico-autenticacao",
+        acao: "LOGIN_OAUTH",
+        recurso: "/auth/oauth/google/callback",
+        status: "OK",
+        correlation_id: gerarUUID(),
+      },
+      {
+        id: gerarUUID(),
+        criado_em: new Date(Date.now() - 120000).toISOString(),
+        actor_nome: "Administrador Mestre",
+        actor_email: "admin@caixanamao.local",
+        oauth_provider: "github",
+        auth_method: "oauth2",
+        role: "ADMIN",
+        barraca_id: null,
+        terminal_id: null,
+        servico_origem: "servico-autenticacao",
+        acao: "LOGIN_OAUTH",
+        recurso: "/auth/oauth/github/callback",
+        status: "OK",
+        correlation_id: gerarUUID(),
+      },
+    ],
   };
+}
+
+function registrarAuditDemo(estado, entry) {
+  if (!Array.isArray(estado.audit_logs)) estado.audit_logs = [];
+  estado.audit_logs.unshift({
+    id: gerarUUID(),
+    criado_em: new Date().toISOString(),
+    status: "OK",
+    ...entry,
+  });
 }
 
 function lerEstado() {
@@ -65,6 +109,79 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     return { status: 200, correlationId: cid, data: { status: "ok", mode: "demo-local" } };
   }
 
+  // OAuth 2.0 (PKCE) simulado no Modo Demo Local
+  const matchOAuthLogin = path.match(/^\/auth\/oauth\/([^/?]+)\/login(?:\?(.*))?$/);
+  if (method === "GET" && matchOAuthLogin) {
+    const provider = decodeURIComponent(matchOAuthLogin[1]).toLowerCase();
+    const qs = new URLSearchParams(matchOAuthLogin[2] || "");
+    const redirectUri = qs.get("redirect_uri") || `${window.location.origin}${window.location.pathname}`;
+    const state = `demo-state-${gerarUUID().slice(0, 8)}`;
+    const code = `demo-code-${provider}-${gerarUUID().slice(0, 8)}`;
+    const sep = redirectUri.includes("?") ? "&" : "?";
+    return {
+      status: 200,
+      correlationId: cid,
+      data: {
+        provider,
+        state,
+        authorization_url: `${redirectUri}${sep}code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+      },
+    };
+  }
+
+  const matchOAuthCallback = path.match(/^\/auth\/oauth\/([^/?]+)\/callback$/);
+  if (method === "POST" && matchOAuthCallback) {
+    const provider = decodeURIComponent(matchOAuthCallback[1]).toLowerCase();
+    const { code, state, code_verifier: codeVerifier } = body || {};
+    if (!code || !state || !codeVerifier) {
+      throw { status: 400, message: "Parametros OAuth PKCE incompletos (code, state, code_verifier)." };
+    }
+    const isAdmin = provider === "github";
+    const barracaDemo = estado.barracas[0];
+    const actorNome = isAdmin ? "Admin OAuth (GitHub Demo)" : "Operador OAuth (Google Demo)";
+    const actorEmail = isAdmin ? "admin.oauth@github.demo" : "operador.oauth@gmail.demo";
+    const payload = {
+      sub: isAdmin ? "00000000-0000-0000-0000-000000000001" : barracaDemo.id,
+      role: isAdmin ? "ADMIN" : "BARRACA",
+      barraca_id: isAdmin ? null : barracaDemo.id,
+      nome: actorNome,
+      email: actorEmail,
+      oauth_provider: provider,
+      auth_method: "oauth2",
+      login: actorEmail,
+    };
+    const access = emitirTokenFake(payload);
+    registrarAuditDemo(estado, {
+      actor_nome: actorNome,
+      actor_email: actorEmail,
+      oauth_provider: provider,
+      auth_method: "oauth2",
+      role: payload.role,
+      barraca_id: payload.barraca_id,
+      terminal_id: null,
+      servico_origem: "servico-autenticacao",
+      acao: "LOGIN_OAUTH",
+      recurso: `/auth/oauth/${provider}/callback`,
+      correlation_id: cid,
+    });
+    salvarEstado(estado);
+    return {
+      status: 200,
+      correlationId: cid,
+      data: {
+        access_token: access,
+        refresh_token: access,
+        role: payload.role,
+        barraca_id: payload.barraca_id,
+        nome_barraca: isAdmin ? "Login Mestre (ADMIN)" : barracaDemo.nome,
+        actor_nome: actorNome,
+        actor_email: actorEmail,
+        oauth_provider: provider,
+        auth_method: "oauth2",
+      },
+    };
+  }
+
   if (method === "POST" && path === "/auth/login") {
     const { login, senha } = body || {};
     const admin = estado.usuarios.find((u) => u.login === login && u.senha === senha);
@@ -89,6 +206,41 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   }
 
   const user = decodificarTokenFake(token);
+
+  // Consulta de Trilha de Auditoria com RBAC (Issue #62 / #64)
+  if (method === "GET" && path.startsWith("/audit/acoes")) {
+    const queryStr = path.includes("?") ? path.split("?")[1] : "";
+    const params = new URLSearchParams(queryStr);
+    const filtroEmail = (params.get("actor_email") || "").toLowerCase();
+    const filtroAcao = (params.get("acao") || "").toUpperCase();
+    const filtroCid = (params.get("correlation_id") || "").toLowerCase();
+    const limit = Math.min(200, Math.max(1, Number(params.get("limit") || 50)));
+
+    let itens = Array.isArray(estado.audit_logs) ? [...estado.audit_logs] : [];
+    // RBAC rigoroso: BARRACA ve estritamente a propria barraca_id
+    if (user.role !== "ADMIN") {
+      itens = itens.filter((a) => String(a.barraca_id) === String(user.barraca_id));
+    }
+    if (filtroEmail) {
+      itens = itens.filter(
+        (a) =>
+          String(a.actor_email || "").toLowerCase().includes(filtroEmail) ||
+          String(a.actor_nome || "").toLowerCase().includes(filtroEmail)
+      );
+    }
+    if (filtroAcao) {
+      itens = itens.filter((a) => String(a.acao || "").toUpperCase() === filtroAcao);
+    }
+    if (filtroCid) {
+      itens = itens.filter((a) => String(a.correlation_id || "").toLowerCase().includes(filtroCid));
+    }
+
+    return {
+      status: 200,
+      correlationId: cid,
+      data: { total: itens.length, itens: itens.slice(0, limit) },
+    };
+  }
 
   if (method === "GET" && path === "/auth/me") {
     const barraca = user.barraca_id ? estado.barracas.find((b) => b.id === user.barraca_id) : null;
@@ -200,6 +352,19 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       estado.pedidos.push({ pedido_id: venda.pedido_id, barraca_id: user.barraca_id, terminal_id, criado_em_offline: venda.criado_em_offline });
       resultados.push({ pedido_id: venda.pedido_id, status: "SINCRONIZADO" });
     }
+    registrarAuditDemo(estado, {
+      actor_nome: user.nome || user.login,
+      actor_email: user.email || user.login,
+      oauth_provider: user.oauth_provider || null,
+      auth_method: user.auth_method || "password",
+      role: user.role,
+      barraca_id: user.barraca_id,
+      terminal_id,
+      servico_origem: "servico-pedidos",
+      acao: "SYNC_OFFLINE",
+      recurso: `/pedidos/sincronizar-offline (${resultados.length} venda(s))`,
+      correlation_id: cid,
+    });
     salvarEstado(estado);
     const cotas = estado.cotas.filter((c) => c.barraca_id === user.barraca_id && c.terminal_id === terminal_id);
     return { status: 200, correlationId: cid, data: { resultados, cotas } };

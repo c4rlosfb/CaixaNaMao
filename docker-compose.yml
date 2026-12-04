@@ -167,6 +167,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://servico-autenticacao:8001}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
     volumes:
       - ./servico-pedidos/static:/app/static:ro
     depends_on:
@@ -206,6 +208,8 @@ services:
       SQS_QUEUE_ESTOQUE: caixanamao-estoque-atualizado
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://servico-autenticacao:8001}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -237,6 +241,13 @@ services:
       SEED_ADMIN_LOGIN: ${SEED_ADMIN_LOGIN:-admin}
       SEED_ADMIN_SENHA: ${SEED_ADMIN_SENHA:-admin-demo-123}
       SEED_BARRACA_SENHA: ${SEED_BARRACA_SENHA:-barraca-demo-123}
+      OAUTH_PROVIDER: ${OAUTH_PROVIDER:-google}
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-}
+      OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-}
+      OAUTH_ADMIN_EMAILS: ${OAUTH_ADMIN_EMAILS:-}
+      OAUTH_DEFAULT_BARRACA_ID: ${OAUTH_DEFAULT_BARRACA_ID:-}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       postgres:
