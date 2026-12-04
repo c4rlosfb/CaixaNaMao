@@ -177,47 +177,70 @@ export async function registrarVendaOfflineAtomica(venda) {
     const catStore = tx.objectStore("catalogo_cotas");
     const filaStore = tx.objectStore("fila_vendas_offline");
 
-    for (const itemCarrinho of venda.itens) {
-      const itemDb = await reqPromise(catStore.get(itemCarrinho.item_id));
-      if (!itemDb) {
-        throw new Error(`Item ${itemCarrinho.nome || itemCarrinho.item_id} nao encontrado no catalogo local.`);
+    try {
+      // Fase 1: ler e validar TODOS os itens antes de qualquer gravacao
+      const itensCarregados = new Map();
+      for (const itemCarrinho of venda.itens) {
+        let itemDb = itensCarregados.get(itemCarrinho.item_id);
+        if (!itemDb) {
+          itemDb = await reqPromise(catStore.get(itemCarrinho.item_id));
+          if (!itemDb) {
+            throw new Error(`Item ${itemCarrinho.nome || itemCarrinho.item_id} nao encontrado no catalogo local.`);
+          }
+          itensCarregados.set(itemCarrinho.item_id, itemDb);
+        }
+        const cotaAtual = Number(itemDb.cota_local_disponivel || 0);
+        if (cotaAtual < itemCarrinho.quantidade) {
+          throw new Error(
+            `Cota local insuficiente para ${itemDb.nome} (disponivel: ${cotaAtual}, pedido: ${itemCarrinho.quantidade}).`
+          );
+        }
+        itemDb.cota_local_disponivel = cotaAtual - itemCarrinho.quantidade;
+        itemDb.atualizado_em = new Date().toISOString();
       }
-      const cotaAtual = Number(itemDb.cota_local_disponivel || 0);
-      if (cotaAtual < itemCarrinho.quantidade) {
-        throw new Error(
-          `Cota local insuficiente para ${itemDb.nome} (disponivel: ${cotaAtual}, pedido: ${itemCarrinho.quantidade}).`
-        );
+
+      // Fase 2: persistir todos os debitos e a venda atomicamente
+      for (const itemDb of itensCarregados.values()) {
+        catStore.put(itemDb);
       }
-      itemDb.cota_local_disponivel = cotaAtual - itemCarrinho.quantidade;
-      itemDb.atualizado_em = new Date().toISOString();
-      catStore.put(itemDb);
+
+      filaStore.put({
+        pedido_id: venda.pedido_id,
+        terminal_id: venda.terminal_id,
+        barraca_id: venda.barraca_id,
+        itens: venda.itens,
+        total: venda.total,
+        criado_em_offline: venda.criado_em_offline,
+        status: "PENDENTE_SYNC",
+        correlation_id: null,
+        detalhe_sync: "Aguardando sincronizacao",
+      });
+
+      await txDone(tx);
+    } catch (err) {
+      try {
+        tx.abort();
+      } catch {
+        // transacao ja pode ter sido encerrada pelo IndexedDB
+      }
+      throw err;
     }
-
-    filaStore.put({
-      pedido_id: venda.pedido_id,
-      terminal_id: venda.terminal_id,
-      barraca_id: venda.barraca_id,
-      itens: venda.itens,
-      total: venda.total,
-      criado_em_offline: venda.criado_em_offline,
-      status: "PENDENTE_SYNC",
-      correlation_id: null,
-      detalhe_sync: "Aguardando sincronizacao",
-    });
-
-    await txDone(tx);
   } finally {
     db.close();
   }
 }
 
-export async function listarFilaVendas() {
+export async function listarFilaVendas(barracaId = null) {
   const db = await abrirBanco();
   try {
     const tx = db.transaction("fila_vendas_offline", "readonly");
     const todas = await reqPromise(tx.objectStore("fila_vendas_offline").getAll());
     await txDone(tx);
-    return (todas || []).sort((a, b) =>
+    const filtradas =
+      barracaId !== null && barracaId !== undefined
+        ? (todas || []).filter((v) => String(v.barraca_id) === String(barracaId))
+        : todas || [];
+    return filtradas.sort((a, b) =>
       String(b.criado_em_offline).localeCompare(String(a.criado_em_offline))
     );
   } finally {
@@ -225,8 +248,8 @@ export async function listarFilaVendas() {
   }
 }
 
-export async function listarVendasPendentes() {
-  const todas = await listarFilaVendas();
+export async function listarVendasPendentes(barracaId = null) {
+  const todas = await listarFilaVendas(barracaId);
   return todas.filter((v) => v.status === "PENDENTE_SYNC" || v.status === "ERRO");
 }
 

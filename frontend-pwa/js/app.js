@@ -253,18 +253,30 @@ function renderizarFilaSync() {
 
 async function sincronizarCatalogoECotasOnline() {
   if (!state.auth || state.auth.role !== "BARRACA" || isOffline()) return;
-  const [prodResp, cotasResp] = await Promise.all([
+  const [prodResp, cotasResp, vendasPendentes] = await Promise.all([
     api.listarProdutos(),
     api.listarCotasTerminal(state.terminalId).catch(() => ({ data: { cotas: [] } })),
+    listarVendasPendentes(state.auth.barraca_id),
   ]);
 
   const produtos = Array.isArray(prodResp.data) ? prodResp.data : [];
   const cotas = Array.isArray(cotasResp.data?.cotas) ? cotasResp.data.cotas : [];
   const mapaCotas = new Map(cotas.map((c) => [c.item_id, c]));
 
+  // Preserva abatimentos locais de vendas pendentes ainda nao sincronizadas com o servidor
+  const abatimentosPendentes = new Map();
+  for (const venda of vendasPendentes) {
+    for (const item of venda.itens || []) {
+      const atual = abatimentosPendentes.get(item.item_id) || 0;
+      abatimentosPendentes.set(item.item_id, atual + Number(item.quantidade || 0));
+    }
+  }
+
   const consolidado = produtos.map((p) => {
     const itemId = p.id || p.item_id;
     const cota = mapaCotas.get(itemId);
+    const cotaServidor = cota ? Number(cota.quantidade_alocada ?? 0) : 0;
+    const pendenteLocal = abatimentosPendentes.get(itemId) || 0;
     return {
       item_id: itemId,
       barraca_id: state.auth.barraca_id,
@@ -272,7 +284,7 @@ async function sincronizarCatalogoECotasOnline() {
       descricao: p.descricao || "",
       preco: Number(p.preco),
       saldo_geral_conhecido: Number(p.quantidade_disponivel ?? 0),
-      cota_local_disponivel: cota ? Number(cota.quantidade_alocada ?? 0) : 0,
+      cota_local_disponivel: Math.max(0, cotaServidor - pendenteLocal),
       expira_em: cota ? cota.expira_em : null,
       atualizado_em: new Date().toISOString(),
     };
@@ -305,7 +317,7 @@ async function confirmarVendaLocal() {
     await registrarVendaOfflineAtomica(venda);
     state.carrinho.clear();
     state.catalogo = await listarCatalogoCotas();
-    state.filaVendas = await listarFilaVendas();
+    state.filaVendas = await listarFilaVendas(state.auth.barraca_id);
     renderizarCatalogo();
     renderizarCarrinho();
     renderizarFilaSync();
@@ -323,7 +335,7 @@ async function confirmarVendaLocal() {
 
 async function sincronizarFilaAgora({ silencioso = false } = {}) {
   if (state.sincronizando || !state.auth || state.auth.role !== "BARRACA" || isOffline()) return;
-  const pendentes = await listarVendasPendentes();
+  const pendentes = await listarVendasPendentes(state.auth.barraca_id);
   if (!pendentes.length) {
     if (!silencioso) toast("Não há vendas pendentes para sincronizar.", "info");
     return;
@@ -357,7 +369,7 @@ async function sincronizarFilaAgora({ silencioso = false } = {}) {
     }
 
     state.catalogo = await listarCatalogoCotas();
-    state.filaVendas = await listarFilaVendas();
+    state.filaVendas = await listarFilaVendas(state.auth.barraca_id);
     renderizarCatalogo();
     renderizarFilaSync();
     toast(`Lote sincronizado (${resultados.length} venda(s)) — Correlation-ID: ${resp.correlationId}`, "success");
@@ -607,8 +619,10 @@ function bindEventos() {
       await setSessaoValor("auth", state.auth);
 
       if (state.auth.role === "ADMIN") {
+        state.filaVendas = [];
         await carregarBarracasAdmin();
       } else {
+        state.filaVendas = await listarFilaVendas(state.auth.barraca_id);
         await sincronizarCatalogoECotasOnline();
       }
       renderizarTelas();
@@ -622,6 +636,7 @@ function bindEventos() {
     await limparSessaoAuth();
     state.auth = null;
     state.catalogo = [];
+    state.filaVendas = [];
     state.carrinho.clear();
     configurarClienteApi({ token: null });
     renderizarTelas();
@@ -788,7 +803,7 @@ async function inicializar() {
   state.modoDemoLocal = Boolean(await getSessaoValor("modo_demo_local", false));
   state.auth = await getSessaoValor("auth", null);
   state.catalogo = await listarCatalogoCotas();
-  state.filaVendas = await listarFilaVendas();
+  state.filaVendas = state.auth?.barraca_id ? await listarFilaVendas(state.auth.barraca_id) : [];
 
   $("input-api-url").value = await getApiBaseUrl();
   $("chk-modo-demo").checked = state.modoDemoLocal;
