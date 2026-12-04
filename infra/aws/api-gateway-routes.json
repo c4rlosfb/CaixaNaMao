@@ -28,6 +28,9 @@
       "targetPort": 8001,
       "type": "HTTP_PROXY",
       "payloadFormatVersion": "1.0",
+      "requestParameters": {
+        "overwrite:path": "$request.path"
+      },
       "routes": ["ANY /auth", "ANY /auth/{proxy+}"]
     },
     {
@@ -35,6 +38,9 @@
       "targetPort": 8000,
       "type": "HTTP_PROXY",
       "payloadFormatVersion": "1.0",
+      "requestParameters": {
+        "overwrite:path": "$request.path"
+      },
       "routes": [
         "ANY /pedidos",
         "ANY /pedidos/{proxy+}",

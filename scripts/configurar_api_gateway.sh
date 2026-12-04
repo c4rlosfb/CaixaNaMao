@@ -36,33 +36,47 @@ Opções:
 EOF
 }
 
+exigir_valor() {
+    if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "ERRO: a opção $1 requer um valor." >&2
+        usage >&2
+        exit 1
+    fi
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --ec2-host)
-            EC2_HOST="${2:-}"
+            exigir_valor "$@"
+            EC2_HOST="$2"
             shift 2
             ;;
         --pwa-origin)
-            IFS=',' read -r -a extras <<< "${2:-}"
+            exigir_valor "$@"
+            IFS=',' read -r -a extras <<< "$2"
             for origem in "${extras[@]}"; do
                 [ -n "$origem" ] && PWA_ORIGINS+=("$origem")
             done
             shift 2
             ;;
         --region)
-            REGION="${2:-}"
+            exigir_valor "$@"
+            REGION="$2"
             shift 2
             ;;
         --api-name)
-            API_NAME="${2:-}"
+            exigir_valor "$@"
+            API_NAME="$2"
             shift 2
             ;;
         --rate-limit)
-            RATE_LIMIT="${2:-}"
+            exigir_valor "$@"
+            RATE_LIMIT="$2"
             shift 2
             ;;
         --burst-limit)
-            BURST_LIMIT="${2:-}"
+            exigir_valor "$@"
+            BURST_LIMIT="$2"
             shift 2
             ;;
         --dry-run)
@@ -116,6 +130,7 @@ EOF
 
 AUTH_URI="http://${EC2_HOST}:8001"
 PEDIDOS_URI="http://${EC2_HOST}:8000"
+INTEGRATION_REQUEST_PARAMS='{"overwrite:path":"$request.path"}'
 
 ROTAS_AUTH=(
     "ANY /auth"
@@ -146,7 +161,8 @@ if [ "$DRY_RUN" = "true" ]; then
     if [ "$DELETE_API" = "true" ]; then
         echo "Comando       : aws apigatewayv2 delete-api --region ${REGION} --api-id <API_ID>"
     else
-        echo "Comandos      : create-api / update-api + 2 integrations (HTTP_PROXY 1.0) + 9 routes + stage \$default"
+        echo "Req Params    : ${INTEGRATION_REQUEST_PARAMS}"
+        echo "Comandos      : create-api / update-api + 2 integrations (HTTP_PROXY 1.0, overwrite:path) + 9 routes + stage \$default"
     fi
     echo "=================================================================================="
     exit 0
@@ -211,6 +227,7 @@ garantir_integracao() {
             --integration-type HTTP_PROXY \
             --integration-method ANY \
             --integration-uri "$target_uri" \
+            --request-parameters "$INTEGRATION_REQUEST_PARAMS" \
             --payload-format-version 1.0 \
             --timeout-in-millis 15000 \
             --query 'IntegrationId' --output text)"
@@ -219,7 +236,8 @@ garantir_integracao() {
             --region "$REGION" \
             --api-id "$API_ID" \
             --integration-id "$integracao_id" \
-            --integration-uri "$target_uri" >/dev/null
+            --integration-uri "$target_uri" \
+            --request-parameters "$INTEGRATION_REQUEST_PARAMS" >/dev/null
     fi
     printf '%s\n' "$integracao_id"
 }
