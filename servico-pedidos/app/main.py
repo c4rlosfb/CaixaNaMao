@@ -57,6 +57,7 @@ app.add_middleware(
         "Idempotency-Key",
         "X-Correlation-ID",
         "X-Request-ID",
+        "X-Terminal-ID",
     ],
     expose_headers=["X-Correlation-ID", "X-Request-ID"],
 )

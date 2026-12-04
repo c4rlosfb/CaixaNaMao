@@ -97,6 +97,10 @@ export async function getApiBaseUrl() {
   if (lsVal) return lsVal;
   const origin = window.location.origin;
   if (origin && origin.startsWith("http")) {
+    // Servido por HTTPS (borda TLS da issue #18): a API vive na MESMA origem,
+    // então usá-la evita Mixed Content. O atalho ":8080 -> :8000" só vale em
+    // desenvolvimento HTTP.
+    if (origin.startsWith("https:")) return origin;
     return origin.includes(":8080") ? "http://localhost:8000" : origin;
   }
   return "http://localhost:8000";
