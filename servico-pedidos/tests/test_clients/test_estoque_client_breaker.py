@@ -7,6 +7,7 @@ volta como `INDISPONIVEL` (503 rápido) em vez de esperar o deadline de 5s.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
@@ -165,3 +166,51 @@ async def test_recuperacao_fecha_o_circuito_apos_a_sondagem(
 
     assert resultado.status is StatusReserva.CONFIRMADO
     assert cliente.circuito.estado is EstadoCircuito.FECHADO
+
+
+async def test_cancelamento_na_sonda_check_and_reserve_libera_vaga(
+    cliente: EstoqueClient, stub: MagicMock
+) -> None:
+    """Regressão do PR #57: CancelledError na sonda em MEIO_ABERTO não pode travar o circuito."""
+    stub.CheckAndReserve.side_effect = FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+    await _reservar(cliente)
+    await _reservar(cliente)
+    assert cliente.circuito.estado is EstadoCircuito.ABERTO
+
+    cliente.circuito._aberto_em -= 61.0
+    assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
+
+    stub.CheckAndReserve.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await _reservar(cliente)
+
+    assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
+
+    # Vaga de sondagem liberada: próxima chamada consegue sondar e fechar o circuito.
+    stub.CheckAndReserve.side_effect = None
+    stub.CheckAndReserve.return_value = MagicMock(
+        sucesso=True, status=StatusReserva.CONFIRMADO.value, mensagem="OK"
+    )
+    resultado = await _reservar(cliente)
+    assert resultado.status is StatusReserva.CONFIRMADO
+    assert cliente.circuito.estado is EstadoCircuito.FECHADO
+
+
+async def test_cancelamento_na_sonda_consultar_item_libera_vaga(
+    cliente: EstoqueClient, stub: MagicMock
+) -> None:
+    """Regressão do PR #57: CancelledError na sonda de consultar_item também libera a vaga."""
+    stub.CheckAndReserve.side_effect = FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+    await _reservar(cliente)
+    await _reservar(cliente)
+    assert cliente.circuito.estado is EstadoCircuito.ABERTO
+
+    cliente.circuito._aberto_em -= 61.0
+    assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
+
+    stub.ConsultarItem.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await cliente.consultar_item(uuid.uuid4())
+
+    assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
+    assert cliente.circuito.permite_chamada() is True

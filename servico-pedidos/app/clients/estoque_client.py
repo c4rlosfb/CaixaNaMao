@@ -135,6 +135,7 @@ class EstoqueClient:
                 status=StatusReserva.INDISPONIVEL,
                 mensagem="Serviço de estoque indisponível (circuito aberto)",
             )
+        contabilizado = False
         try:
             from app.clients import estoque_pb2  # type: ignore[import]
 
@@ -147,6 +148,7 @@ class EstoqueClient:
             metadata = obter_metadados_grpc()
             response = await self._stub.CheckAndReserve(request, timeout=5.0, metadata=metadata)
             self._breaker.registrar_sucesso()
+            contabilizado = True
             return ReservaResult(
                 sucesso=response.sucesso,
                 status=StatusReserva(response.status),
@@ -154,15 +156,17 @@ class EstoqueClient:
             )
         except grpc.aio.AioRpcError as exc:
             self._contabilizar(exc)
+            contabilizado = True
             logger.error("gRPC CheckAndReserve falhou: %s", exc)
             return ReservaResult(
                 sucesso=False,
                 status=StatusReserva.ERRO,
                 mensagem=str(exc),
             )
-        except Exception:
-            self._breaker.liberar_sonda()
-            raise
+        finally:
+            # Garante liberação da vaga de sondagem inclusive em BaseException (ex.: asyncio.CancelledError).
+            if not contabilizado:
+                self._breaker.liberar_sonda()
 
     async def release_reserva(
         self,
@@ -204,6 +208,7 @@ class EstoqueClient:
         if not self._breaker.permite_chamada():
             logger.warning("Circuito aberto: consulta do item %s não foi enviada", item_id)
             return None
+        contabilizado = False
         try:
             from app.clients import estoque_pb2  # type: ignore[import]
 
@@ -211,6 +216,7 @@ class EstoqueClient:
             metadata = obter_metadados_grpc()
             response = await self._stub.ConsultarItem(request, timeout=5.0, metadata=metadata)
             self._breaker.registrar_sucesso()
+            contabilizado = True
             return ItemEstoqueResult(
                 item_id=uuid.UUID(response.item_id),
                 nome=response.nome,
@@ -219,15 +225,19 @@ class EstoqueClient:
             )
         except grpc.aio.AioRpcError as exc:
             self._contabilizar(exc)
+            contabilizado = True
             if exc.code() == grpc.StatusCode.NOT_FOUND:
                 logger.info("Item %s não encontrado no estoque", item_id)
                 return None
             logger.error("gRPC ConsultarItem falhou para o item %s: %s", item_id, exc)
             return None
         except Exception as exc:
-            self._breaker.liberar_sonda()
             logger.error("Erro inesperado ao consultar item %s: %s", item_id, exc)
             return None
+        finally:
+            # Garante liberação da vaga de sondagem inclusive em BaseException (ex.: asyncio.CancelledError).
+            if not contabilizado:
+                self._breaker.liberar_sonda()
 
     async def close(self) -> None:
         await self._channel.close()
