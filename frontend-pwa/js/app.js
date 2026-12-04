@@ -429,7 +429,7 @@ async function confirmarAlocarCota() {
 }
 
 async function devolverCotaRestante() {
-  const pendentes = await listarVendasPendentes();
+  const pendentes = await listarVendasPendentes(state.auth?.barraca_id);
   if (pendentes.length > 0) {
     toast("Sincronize as vendas pendentes antes de devolver a cota restante.", "warning");
     return;
@@ -699,7 +699,7 @@ function bindEventos() {
   $("btn-sincronizar-agora").addEventListener("click", () => sincronizarFilaAgora({ silencioso: false }));
   $("btn-limpar-sincronizadas").addEventListener("click", async () => {
     await limparVendasSincronizadas();
-    state.filaVendas = await listarFilaVendas();
+    state.filaVendas = state.auth?.barraca_id ? await listarFilaVendas(state.auth.barraca_id) : [];
     renderizarFilaSync();
     atualizarBarraStatus();
   });
