@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.estoque_client import EstoqueClient, StatusReserva
 from app.clients.sqs_client import SQSClient
+from app.config import settings
 from app.models.enums import StatusPedido
 from app.models.pedido import Pedido
 from app.repositories.pedido_repository import PedidoRepository
@@ -329,6 +330,14 @@ def _raise_for_reserva_status(reserva_status: StatusReserva, item_id: uuid.UUID)
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Item {item_id} momentaneamente bloqueado, tente novamente",
             headers={"Retry-After": "1"},
+        )
+    elif reserva_status == StatusReserva.INDISPONIVEL:
+        # Circuito aberto: a chamada nem saiu para a rede (issue #16).
+        retry_after = str(max(1, int(round(settings.circuit_breaker_reset_segundos))))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Serviço de estoque indisponível, tente novamente em instantes",
+            headers={"Retry-After": retry_after},
         )
     else:
         raise HTTPException(

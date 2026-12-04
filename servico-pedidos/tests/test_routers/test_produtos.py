@@ -14,6 +14,7 @@ import jwt
 import pytest
 from httpx import AsyncClient
 
+from app.clients.circuit_breaker import CircuitBreaker
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.main import STATIC_DIR, app
@@ -161,6 +162,11 @@ async def test_rotas_existentes_preservadas(client: AsyncClient) -> None:
 async def test_catalogo_sincronizado_com_seed_dev() -> None:
     """Garante que os IDs, nomes e preços em CATALOGO_PRODUTOS estão alinhados com scripts/seed_dev.sql."""
     seed_path = Path(__file__).resolve().parents[3] / "scripts" / "seed_dev.sql"
+    if not seed_path.is_file():
+        pytest.skip(
+            "scripts/seed_dev.sql só existe no checkout: a imagem copia apenas "
+            "servico-pedidos/ e o seed é script de dev, não artefato do serviço"
+        )
     conteudo_seed = seed_path.read_text(encoding="utf-8")
 
     for produto in CATALOGO_PRODUTOS:
@@ -222,6 +228,8 @@ async def test_estoque_client_consultar_item_cenarios(monkeypatch: pytest.Monkey
     monkeypatch.setitem(sys.modules, "app.clients.estoque_pb2", fake_pb2)
 
     cliente = EstoqueClient.__new__(EstoqueClient)
+    # `__new__` pula o __init__: o Circuit Breaker precisa ser injetado à mão.
+    cliente._breaker = CircuitBreaker("estoque", falhas_limite=100, reset_segundos=60)
 
     # 1. Cliente indisponível (_available = False)
     cliente._available = False

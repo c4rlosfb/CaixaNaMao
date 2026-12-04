@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     aws_secret_access_key: str = "test"
     sqs_queue_pedidos: str = "caixanamao-pedidos-criados"
 
+    # --- Circuit Breaker do caminho Pedidos -> Estoque (issue #16) ---
+    # Depois de N falhas de transporte consecutivas o circuito abre e as chamadas
+    # falham em ~0ms (503 com Retry-After) em vez de repetirem o timeout de 5s.
+    circuit_breaker_falhas_limite: int = 5
+    circuit_breaker_reset_segundos: float = 30.0
+
     # --- Observabilidade ---
     log_level: str = "INFO"
 

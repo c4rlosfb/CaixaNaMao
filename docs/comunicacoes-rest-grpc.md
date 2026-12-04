@@ -119,11 +119,19 @@ colisão entre vendedores — o efeito colateral é que a chave é um namespace 
 | `409` | Pedido já cancelado, ou `Idempotency-Key` já usada por outro vendedor | `PedidoService` |
 | `422` | Payload inválido, estoque insuficiente para um item, total acima do limite da coluna | Pydantic / tradução do status `ESTOQUE_INSUFICIENTE` |
 | `502` | Erro de comunicação com o `servico-estoque` — status desconhecido ou RPC falho | tradução do status `ERRO` do cliente gRPC |
-| `503` | Item bloqueado por outra operação, locking indisponível, ou falha ao persistir o pedido | tradução de `ESTOQUE_BLOQUEADO` / falha de banco |
+| `503` | Item bloqueado por outra operação, locking indisponível, **circuito aberto** para o `servico-estoque` (issue #16) ou falha ao persistir o pedido | tradução de `ESTOQUE_BLOQUEADO`/`INDISPONIVEL` / falha de banco |
 
 O `503` de item bloqueado acompanha o header `Retry-After: 1`, porque nesse caso a operação é
 temporária: a recomendação é repetir. O `503` de falha de persistência informa que o estoque foi
 liberado antes de responder.
+
+O `503` de **circuito aberto** acompanha `Retry-After` derivado de `CIRCUIT_BREAKER_RESET_SEGUNDOS`
+(default `30`s) e é respondido **sem chamar o gRPC**: depois de `CIRCUIT_BREAKER_FALHAS_LIMITE`
+falhas de transporte consecutivas (`UNAVAILABLE` ou `DEADLINE_EXCEEDED`), o `servico-pedidos`
+deixa de tentar novas reservas/consultas até a janela vencer, quando uma única chamada de sondagem
+decide entre fechar e reabrir o circuito. Chamadas de compensação (`ReleaseReserva`) não são
+bloqueadas pelo circuito aberto para evitar reservas órfãs. Erro de negócio devolvido pelo estoque
+(ex.: `NOT_FOUND`) não abre o circuito.
 
 ---
 
