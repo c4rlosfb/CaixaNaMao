@@ -56,6 +56,7 @@ if [ -x /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl ] && [ 
 fi
 
 # 5. Subida da stack de homologação (registra erro explícito se falhar)
+chown -R ubuntu:ubuntu /var/log/caixanamao
 if ! su - ubuntu -c "cd '$APP_DIR' && bash scripts/deploy.sh >> /var/log/caixanamao/deploy.log 2>&1"; then
     echo "[ERRO][userdata] Falha ao executar scripts/deploy.sh — verifique /var/log/caixanamao/deploy.log" >&2
 fi
