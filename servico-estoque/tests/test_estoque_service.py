@@ -65,7 +65,7 @@ async def test_reserva_confirmada_debita_saldo_registra_movimentacao_e_libera_lo
     assert movimentacao.quantidade == 3
 
     # Lock liberado ao final (script Lua) — não fica preso até o TTL.
-    assert await redis_fake.get(f"lock:estoque:{item.id}") is None
+    assert await redis_fake.get(f"lock:estoque:{item.barraca_id}:{item.id}") is None
 
     # Evento EstoqueAtualizado publicado (best-effort) com event_id (at-least-once).
     assert len(publisher.eventos) == 1
@@ -173,7 +173,9 @@ async def test_lock_ocupado_retorna_estoque_bloqueado(
 ):
     item = await item_factory(quantidade=10)
     # Outra instância detém o lock do item.
-    await redis_fake.set(f"lock:estoque:{item.id}", str(uuid.uuid4()), nx=True, ex=5)
+    await redis_fake.set(
+        f"lock:estoque:{item.barraca_id}:{item.id}", str(uuid.uuid4()), nx=True, ex=5
+    )
     servico = EstoqueService(session, lock_manager)
 
     resultado = await servico.reservar(

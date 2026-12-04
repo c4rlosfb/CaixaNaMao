@@ -47,8 +47,10 @@ app.add_middleware(
     allow_headers=[
         "Authorization",
         "Content-Type",
+        "Idempotency-Key",
         "X-Correlation-ID",
         "X-Request-ID",
+        "X-Terminal-ID",
     ],
     expose_headers=["X-Correlation-ID", "X-Request-ID"],
 )

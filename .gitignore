@@ -56,3 +56,8 @@ out/
 
 # --- macOS ---
 .DS_Store
+
+# --- TLS local (borda Nginx da issue #18) ---
+# Certificados/chaves autoassinados nunca sao versionados; apenas o .gitkeep.
+infra/nginx-tls/certs/*
+!infra/nginx-tls/certs/.gitkeep

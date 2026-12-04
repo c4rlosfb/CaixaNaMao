@@ -6,7 +6,8 @@
 > **Autor:** LuanCasDias (Luan Dias)  
 > **Revisão técnica:** c4rlosfb  
 > **Status:** Em homologação  
-> **Última atualização:** 2026-09-21  
+> **Issue atual:** #18 — TLS e Contexto Seguro HTTPS para o PWA (Sprint 4)  
+> **Última atualização:** 2026-12-04  
 
 ---
 
@@ -74,6 +75,9 @@ Crie um Security Group denominado `caixanamao-homolog-sg` contendo as seguintes 
 > [!IMPORTANT]
 > Nenhuma outra porta (como `5432`, `5433`, `6379` ou `50051`) deve constar nas regras de entrada do Security Group.
 > Para expor ambas as APIs em HTTPS único para o PWA Offline-First, consulte [`docs/api-gateway-aws.md`](./api-gateway-aws.md) e execute `scripts/configurar_api_gateway.sh`.
+
+> [!TIP]
+> **Topologia alternativa com borda TLS na instância (§7):** libere `8080` (redirect HTTP→HTTPS) e `8443` (HTTPS) e **remova** `8000`/`8001` do Security Group. Nessa topologia o único caminho externo é o TLS do nginx, que serve o PWA e faz proxy das APIs na mesma origem. As duas opções são **alternativas**: API Gateway **ou** borda TLS própria.
 
 ---
 
@@ -238,7 +242,94 @@ pytest tests/integracao -q
 
 ---
 
-## 7. Desligamento e Economia de Custos
+## 7. Terminação TLS e Contexto Seguro do PWA (Sprint 4 — Issue #18)
+
+### 7.1 Por que HTTPS é obrigatório (não é só "recomendado")
+
+- As APIs de navegador **`Service Worker`** e **`Cache Storage`** só existem em **Contexto Seguro**: `window.isSecureContext === true` (HTTPS ou `localhost`). Servir o PWA por `http://<IP-EC2>` desabilita o modo offline-first inteiro.
+- Página HTTPS chamando API HTTP é bloqueada pelo navegador como ***Mixed Content*** — login, cotas e sync offline morrem no console, mesmo com a API no ar.
+- ADR-010 define a borda TLS; a Issue #15 entregou o **API Gateway HTTPS** para as APIs (`docs/api-gateway-aws.md`).
+
+Duas topologias válidas (escolha uma, não some as duas):
+
+| Topologia | PWA (estático) | APIs | Quando usar |
+| :--- | :--- | :--- | :--- |
+| **A — API Gateway** | hospedagem HTTPS (GitHub Pages / S3 + CloudFront) | `https://<api-id>.execute-api.us-east-1.amazonaws.com` (TLS gerenciado) | PWA publicado fora da EC2 |
+| **B — Borda Nginx TLS** (`docker-compose.tls.yml`) | `https://<host>:8443` | `/auth`, `/pedidos`, `/produtos`, `/estoque`, `/admin`, `/health` **na mesma origem** | demo/homologação autocontida na EC2, sem depender do API Gateway |
+
+### 7.2 Subindo a borda Nginx TLS (topologia B)
+
+```bash
+# 1) Certificado autoassinado — o SAN sempre inclui localhost e 127.0.0.1;
+#    acrescente o host/IP da sessão atual da EC2 (o IP é efêmero).
+bash scripts/gerar_certificado_tls.sh --host caixanamao.duckdns.org --ip <IP-EC2>
+
+# 2) Suba a stack com a borda (homologação; só os serviços necessários)
+docker compose -f docker-compose.yml -f docker-compose.homolog.yml \
+               -f docker-compose.tls.yml up -d --build \
+               postgres redis servico-estoque servico-pedidos servico-autenticacao edge-tls
+```
+
+O que o overlay `docker-compose.tls.yml` faz:
+
+- adiciona o serviço `edge-tls` (`nginx:alpine`, ~5–10 MB de RAM), publicando **8080** (apenas redirect 301 → HTTPS e `/edge-health`) e **8443** (PWA + APIs);
+- **recolhe `servico-pedidos:8000` e `servico-autenticacao:8001` para `127.0.0.1`** com `!override`: nenhum cliente externo consegue falar HTTP puro com os backends — o único caminho público é o TLS da borda;
+- monta `frontend-pwa/` como estático do nginx (ajustar o PWA = só recarregar, sem rebuild) e `infra/nginx-tls/certs/` para os certificados (gitignored; se a pasta estiver vazia, o container gera um autoassinado na primeira subida);
+- libera o CORS do `servico-autenticacao` para as origens HTTPS (`CORS_ALLOWED_ORIGINS`, default `https://localhost:8443,https://caixanamao.duckdns.org`).
+
+> [!IMPORTANT]
+> Na topologia B, ajuste o Security Group (§3.2): libere `8080` e `8443` e **remova** `8000`/`8001`. Manter as portas HTTP abertas anula o objetivo da issue — qualquer cliente poderia contornar o TLS.
+
+### 7.3 O que a borda garante
+
+- **TLS ≥ 1.2**: `ssl_protocols TLSv1.2 TLSv1.3` — TLS 1.0/1.1 recusados;
+- **Cabeçalhos de segurança**: `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`;
+- **`sw.js` com `Cache-Control: no-cache`** (`expires -1`) — sem isso o PWA fica preso na versão antiga do Cache Storage;
+- **Mesma origem** para página e API: o `fetch` do PWA vira *same-origin*, sem preflight CORS no caminho normal e sem Mixed Content;
+- **Proxy preserva rastreabilidade**: `X-Correlation-ID`, `X-Request-ID`, `X-Terminal-ID`, `Idempotency-Key` e `Authorization` passam intactos, com `X-Forwarded-Proto: https`.
+
+### 7.4 Verificação e evidências
+
+```bash
+# Verificação completa (redirect, headers, TLS 1.2/1.3, SW, APIs, preflight CORS)
+bash scripts/verificar_tls.sh --url https://localhost:8443 \
+                              --http-url http://localhost:8080 --insecure
+
+# Contra a EC2 (certificado autoassinado)
+bash scripts/verificar_tls.sh --url https://<host>:8443 --http-url http://<host>:8080 --insecure
+```
+
+Evidência de handshake TLS:
+
+```bash
+curl -vk https://localhost:8443/edge-health 2>&1 \
+  | grep -E "SSL connection|TLSv1|subject:|issuer:"
+```
+
+Evidência de **Contexto Seguro** e **Service Worker** (DevTools → Console, com o PWA aberto):
+
+```js
+window.isSecureContext;                          // true
+await navigator.serviceWorker.getRegistration(); // registration.active.state === "activated"
+```
+
+Suíte automatizada (opt-in, não roda sem a borda no ar):
+
+```bash
+TLS_EDGE_URL=https://localhost:8443 \
+TLS_EDGE_HTTP_URL=http://localhost:8080 \
+TLS_EDGE_INSECURE=1 \
+  pytest tests/integracao/test_tls_edge.py -v
+```
+
+> [!NOTE]
+> `GET/POST /estoque/cotas/*` e `POST /pedidos/sincronizar-offline` pertencem às issues #51/#52. Enquanto elas não entram, esses caminhos respondem **404 por HTTPS** — o script de verificação trata como aviso (transporte TLS OK), não como falha.
+>
+> **Certificado autoassinado:** o navegador exibe aviso até você confiar nele. Para homologação local sem aviso, gere com `mkcert localhost caixanamao.duckdns.org` e salve como `infra/nginx-tls/certs/server.crt` / `server.key`. Em produção real, prefira o TLS gerenciado do API Gateway/CloudFront ou um certificado válido (Let's Encrypt via DNS-01, já que o IP da instância é efêmero).
+
+---
+
+## 8. Desligamento e Economia de Custos
 
 Para evitar consumo desnecessário de horas ou créditos de nuvem após a validação:
 1. Derrube a stack de containers:

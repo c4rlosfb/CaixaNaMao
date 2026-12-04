@@ -18,6 +18,7 @@ from app.locking.redis_lock import RedisLockManager
 from app.models.item import Item
 from app.repositories.estoque_repository import EstoqueRepository
 from app.services.estoque_service import EstoqueService, StatusLiberacao, StatusReserva
+from app.tenancy import BARRACA_PADRAO_ID
 
 
 class RedisQueCaiDepoisDoLock:
@@ -45,7 +46,12 @@ class RedisQueCaiDepoisDoLock:
 
 async def _criar_item(session_factory, quantidade: int = 10) -> uuid.UUID:
     async with session_factory() as session:
-        item = Item(nome="Coxinha", quantidade_disponivel=quantidade, quantidade_reservada=0)
+        item = Item(
+            barraca_id=BARRACA_PADRAO_ID,
+            nome="Coxinha",
+            quantidade_disponivel=quantidade,
+            quantidade_reservada=0,
+        )
         session.add(item)
         await session.commit()
         return item.id
@@ -114,8 +120,8 @@ async def test_commit_e_descartado_quando_o_lease_e_perdido(
         item = await reserva_original(self, *args, **kwargs)
         # Simula o lease expirando e outra instância adquirindo o lock durante
         # a seção crítica (Redis reiniciado, GC/pausa longa).
-        await redis_fake.delete(lock.chave(item_id))
-        await redis_fake.set(lock.chave(item_id), str(intruso), ex=5)
+        await redis_fake.delete(lock.chave(item_id, BARRACA_PADRAO_ID))
+        await redis_fake.set(lock.chave(item_id, BARRACA_PADRAO_ID), str(intruso), ex=5)
         return item
 
     monkeypatch.setattr(EstoqueRepository, "reservar_atomico", reserva_com_lease_tomado)
@@ -140,8 +146,8 @@ async def test_liberacao_e_descartada_quando_o_lease_e_perdido(
 
     async def liberacao_com_lease_tomado(self, *args, **kwargs):
         item = await liberar_original(self, *args, **kwargs)
-        await redis_fake.delete(lock.chave(item_id))
-        await redis_fake.set(lock.chave(item_id), str(uuid.uuid4()), ex=5)
+        await redis_fake.delete(lock.chave(item_id, BARRACA_PADRAO_ID))
+        await redis_fake.set(lock.chave(item_id, BARRACA_PADRAO_ID), str(uuid.uuid4()), ex=5)
         return item
 
     monkeypatch.setattr(EstoqueRepository, "liberar_atomico", liberacao_com_lease_tomado)
@@ -193,8 +199,8 @@ async def test_lease_perdido_nao_dispara_liberacao_redundante(
 
     async def reserva_com_lease_tomado(self, *args, **kwargs):
         item = await reserva_original(self, *args, **kwargs)
-        await redis_fake.delete(lock.chave(item_id))
-        await redis_fake.set(lock.chave(item_id), str(uuid.uuid4()), ex=5)
+        await redis_fake.delete(lock.chave(item_id, BARRACA_PADRAO_ID))
+        await redis_fake.set(lock.chave(item_id, BARRACA_PADRAO_ID), str(uuid.uuid4()), ex=5)
         return item
 
     async def liberar_espiao(*args, **kwargs):
@@ -229,4 +235,4 @@ async def test_reserva_normal_libera_o_lock_uma_unica_vez(redis_fake, session_fa
 
     assert resultado.status is StatusReserva.CONFIRMADO
     assert len(liberacoes) == 1
-    assert await redis_fake.get(lock.chave(item_id)) is None
+    assert await redis_fake.get(lock.chave(item_id, BARRACA_PADRAO_ID)) is None

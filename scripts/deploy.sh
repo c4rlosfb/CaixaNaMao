@@ -50,10 +50,11 @@ echo "==> docker: $(docker --version)"
 echo "==> compose: $(docker compose version --short 2>/dev/null || docker compose version | head -1)"
 
 # --- 2. .env com segredos gerados ------------------------------------------
+gerar_segredo() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
 if [ ! -f .env ]; then
     echo "==> criando .env a partir de .env.example com segredos aleatórios"
     cp .env.example .env
-    gerar_segredo() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
     sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(gerar_segredo)|" .env
     sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(gerar_segredo)|" .env
     sed -i "s|^REPLICATION_PASSWORD=.*|REPLICATION_PASSWORD=$(gerar_segredo)|" .env
@@ -61,6 +62,15 @@ if [ ! -f .env ]; then
     echo "    .env criado (não versionado). Para trocar valores: edite .env e rode de novo."
 else
     echo "==> usando o .env existente"
+    if ! grep -Eq '^INTERNAL_AUDIT_TOKEN=.+' .env; then
+        NOVO_AUDIT_TOKEN="$(gerar_segredo)"
+        if grep -q '^INTERNAL_AUDIT_TOKEN=' .env; then
+            sed -i "s|^INTERNAL_AUDIT_TOKEN=.*|INTERNAL_AUDIT_TOKEN=${NOVO_AUDIT_TOKEN}|" .env
+        else
+            echo "INTERNAL_AUDIT_TOKEN=${NOVO_AUDIT_TOKEN}" >> .env
+        fi
+        echo "==> INTERNAL_AUDIT_TOKEN ausente/vazio no .env existente; gerado automaticamente."
+    fi
 fi
 
 # --- 3. subindo a stack -----------------------------------------------------

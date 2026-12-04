@@ -891,6 +891,20 @@ async function iniciarLoginOAuth(provider) {
       throw new Error("Servidor não retornou authorization_url para iniciar o OAuth 2.0.");
     }
 
+    // Protecao contra open redirect / esquemas inseguros (javascript:, data:, etc.)
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(authUrl, window.location.origin);
+    } catch {
+      throw new Error("URL de autorização OAuth inválida.");
+    }
+    const isLocalHttp =
+      parsedUrl.protocol === "http:" &&
+      (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1");
+    if (parsedUrl.protocol !== "https:" && !isLocalHttp) {
+      throw new Error(`Esquema não permitido na URL de autorização OAuth: ${parsedUrl.protocol}`);
+    }
+
     salvarEstadoPkce({
       provider,
       codeVerifier,
@@ -898,7 +912,7 @@ async function iniciarLoginOAuth(provider) {
       redirectUri,
     });
 
-    window.location.assign(authUrl);
+    window.location.assign(parsedUrl.toString());
   } catch (err) {
     limparEstadoPkce();
     toast(`Falha ao iniciar OAuth (${formatarProvedorOAuth(provider)}): ${err.message || err}`, "error");
@@ -930,8 +944,8 @@ async function processarCallbackOAuthSePresente() {
     toast("Sessão PKCE expirada ou ausente. Tente entrar com OAuth novamente.", "warning");
     return false;
   }
-  if (pkce.state && returnedState && pkce.state !== returnedState) {
-    toast("Falha de validação anti-CSRF (state divergente no callback OAuth).", "error");
+  if (!pkce.state || !returnedState || pkce.state !== returnedState) {
+    toast("Falha de validação anti-CSRF (state ausente ou divergente no callback OAuth).", "error");
     return false;
   }
 

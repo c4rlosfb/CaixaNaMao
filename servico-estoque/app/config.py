@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     lock_ttl_seconds: int = 5
 
+    # --- Padrão Escrow: lease padrão das cotas por terminal (ADR-009 / issue #51) ---
+    escrow_ttl_padrao_segundos: int = 28800  # 8 horas
+
     # --- Servidor gRPC ---
     grpc_host: str = "0.0.0.0"
     grpc_port: int = 50051

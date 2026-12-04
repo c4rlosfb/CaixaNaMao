@@ -97,6 +97,10 @@ export async function getApiBaseUrl() {
   if (lsVal) return lsVal;
   const origin = window.location.origin;
   if (origin && origin.startsWith("http")) {
+    // Servido por HTTPS (borda TLS da issue #18): a API vive na MESMA origem,
+    // então usá-la evita Mixed Content. O atalho ":8080 -> :8000" só vale em
+    // desenvolvimento HTTP.
+    if (origin.startsWith("https:")) return origin;
     return origin.includes(":8080") ? "http://localhost:8000" : origin;
   }
   return "http://localhost:8000";
@@ -288,7 +292,14 @@ export async function limparVendasSincronizadas(barracaId = null) {
     const store = tx.objectStore("fila_vendas_offline");
     const todas = await reqPromise(store.getAll());
     for (const venda of todas) {
-      if (barracaId !== null && barracaId !== undefined && String(venda.barraca_id) !== String(barracaId)) {
+      // Filtra por barraca_id ativo, permitindo limpar tambem registros legados sem barraca_id
+      if (
+        barracaId !== null &&
+        barracaId !== undefined &&
+        venda.barraca_id !== null &&
+        venda.barraca_id !== undefined &&
+        String(venda.barraca_id) !== String(barracaId)
+      ) {
         continue;
       }
       if (venda.status === "SINCRONIZADO" || venda.status === "SINCRONIZADO_ANTERIORMENTE") {

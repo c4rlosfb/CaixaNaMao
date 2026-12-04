@@ -37,7 +37,7 @@ async def test_reestocar_habilitado_restaura_saldos_e_preserva_lock_ativo(
     redis_fake,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Restaura os 4 itens sem apagar chaves de lock do Redis (preserva posse da ADR-004)."""
+    """Restaura os 6 itens (2 barracas) sem apagar chaves de lock do Redis (ADR-004)."""
     monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
     chave_lock = "lock:estoque:44444444-4444-4444-4444-444444444444"
     await redis_fake.set(chave_lock, "dono-em-voo", nx=True, ex=30)
@@ -48,6 +48,7 @@ async def test_reestocar_habilitado_restaura_saldos_e_preserva_lock_ativo(
         session.add(
             Item(
                 id=agua["id"],
+                barraca_id=agua["barraca_id"],
                 nome=agua["nome"],
                 descricao=agua["descricao"],
                 preco=agua["preco"],
