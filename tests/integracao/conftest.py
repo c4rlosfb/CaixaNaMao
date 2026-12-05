@@ -211,6 +211,8 @@ def _cabecalho_de_token(vendedor_id: uuid.UUID) -> dict[str, str]:
     token = jwt.encode(
         {
             "sub": str(vendedor_id),
+            "role": "BARRACA",
+            "barraca_id": "aaaaaaaa-1111-1111-1111-111111111111",
             "exp": datetime.now(timezone.utc) + timedelta(hours=1),
         },
         JWT_SECRET,

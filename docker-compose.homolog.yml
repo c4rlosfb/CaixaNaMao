@@ -22,9 +22,11 @@ services:
   servico-pedidos:
     restart: unless-stopped
     environment:
-      # Em homologação (porta 8000 pública), desabilita emissão de dev-tokens e reestoque demo por padrão.
+      # Em homologação (porta 8000 pública), desabilita flags de demo e restringe CORS.
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-https://localhost:8443,https://caixanamao.duckdns.org}"
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-false}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-false}
+      PERMITIR_CATALOGO_PUBLICO_DEMO: ${PERMITIR_CATALOGO_PUBLICO_DEMO:-false}
     ports: !override
       # Única porta pública: é a que está liberada no Security Group.
       - "0.0.0.0:8000:8000"

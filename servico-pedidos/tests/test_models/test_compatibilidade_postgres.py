@@ -28,5 +28,14 @@ def test_valores_monetarios_usam_numeric_com_precisao_fixa() -> None:
 
 
 def test_colunas_nao_nulas_das_tabelas_criticas() -> None:
-    for nome in ("id", "vendedor_id", "status", "total", "criado_em", "atualizado_em"):
+    for nome in (
+        "id",
+        "vendedor_id",
+        "barraca_id",
+        "status",
+        "total",
+        "criado_em",
+        "atualizado_em",
+    ):
         assert Pedido.__table__.c[nome].nullable is False, f"pedidos.{nome} precisa ser NOT NULL"
+    assert Pedido.__table__.c["terminal_id"].nullable is True

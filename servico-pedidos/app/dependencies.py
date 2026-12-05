@@ -1,11 +1,11 @@
-"""Dependências FastAPI injetáveis: sessão de banco e usuário autenticado."""
+"""Dependências FastAPI injetáveis: sessão de banco, autenticação JWT e RBAC."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,10 +25,11 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 # ---------------------------------------------------------------------------
-# Autenticação via Bearer JWT
+# Autenticação via Bearer JWT e controle de acesso (RBAC — ADR-008)
 # ---------------------------------------------------------------------------
 
 _bearer = HTTPBearer(auto_error=True)
+_bearer_opcional = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
@@ -37,6 +38,40 @@ async def get_current_user(
     """Valida o Bearer JWT localmente (HS256) e retorna o payload do token.
 
     Raises:
-        HTTPException 401: token ausente, expirado ou inválido.
+        HTTPException 401: token expirado ou inválido.
+        HTTPException 403: header Authorization ausente.
     """
     return decode_token(credentials.credentials)
+
+
+async def get_optional_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_opcional)],
+) -> TokenPayload | None:
+    """Retorna o payload do JWT quando o header Authorization está presente, ou None."""
+    if credentials is None:
+        return None
+    return decode_token(credentials.credentials)
+
+
+async def require_barraca(
+    current_user: Annotated[TokenPayload, Depends(get_current_user)],
+) -> TokenPayload:
+    """Exige um usuário autenticado com role BARRACA e `barraca_id` definido."""
+    if current_user.role != "BARRACA" or current_user.barraca_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Operação restrita a operadores de barraca",
+        )
+    return current_user
+
+
+async def require_admin(
+    current_user: Annotated[TokenPayload, Depends(get_current_user)],
+) -> TokenPayload:
+    """Exige um usuário autenticado com role ADMIN (login mestre)."""
+    if current_user.role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acesso restrito ao login mestre (ADMIN)",
+        )
+    return current_user

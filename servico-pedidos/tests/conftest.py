@@ -20,10 +20,16 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.clients.estoque_client import (
+    AlocarCotaResult,
+    ConsumoCotaResult,
+    CotaTerminalResult,
+    DevolverCotaResult,
     EstoqueClient,
     ItemEstoqueResult,
+    ListarCotasResult,
     ReleaseResult,
     ReservaResult,
+    StatusCota,
     StatusReserva,
     get_estoque_client,
 )
@@ -32,6 +38,7 @@ from app.config import settings
 from app.dependencies import get_db
 from app.main import app
 from app.models.base import Base
+from app.tenancy import BARRACA_PADRAO_ID
 
 # ---------------------------------------------------------------------------
 # Banco de testes: SQLite async em arquivo (isolado por execução)
@@ -89,7 +96,10 @@ def mock_estoque_ok() -> EstoqueClient:
         return_value=ReleaseResult(sucesso=True, mensagem="Liberado")
     )
 
-    async def _consultar(item_id: uuid.UUID) -> ItemEstoqueResult | None:
+    async def _consultar(
+        item_id: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+    ) -> ItemEstoqueResult | None:
         return ItemEstoqueResult(
             item_id=item_id,
             nome="Item Teste",
@@ -98,6 +108,67 @@ def mock_estoque_ok() -> EstoqueClient:
         )
 
     mock.consultar_item = AsyncMock(side_effect=_consultar)
+
+    async def _alocar(
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens,
+        request_uuid: uuid.UUID,
+        ttl_segundos: int = 0,
+    ) -> AlocarCotaResult:
+        expira = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        return AlocarCotaResult(
+            sucesso=True,
+            status=StatusCota.CONFIRMADO,
+            mensagem="Cota alocada com sucesso",
+            cotas=[
+                CotaTerminalResult(
+                    item_id=item_id,
+                    terminal_id=terminal_id,
+                    quantidade_alocada=qtd,
+                    expira_em=expira,
+                )
+                for item_id, qtd in itens
+            ],
+        )
+
+    async def _consumir(
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens,
+        pedido_id: uuid.UUID,
+        request_uuid: uuid.UUID,
+    ) -> ConsumoCotaResult:
+        expira = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        return ConsumoCotaResult(
+            sucesso=True,
+            status=StatusCota.CONFIRMADO,
+            mensagem="Consumo confirmado",
+            ja_processado=False,
+            cotas=[
+                CotaTerminalResult(
+                    item_id=item_id,
+                    terminal_id=terminal_id,
+                    quantidade_alocada=max(0, 10 - qtd),
+                    expira_em=expira,
+                )
+                for item_id, qtd in itens
+            ],
+        )
+
+    mock.alocar_cota_terminal = AsyncMock(side_effect=_alocar)
+    mock.confirmar_consumo_cota = AsyncMock(side_effect=_consumir)
+    mock.devolver_ou_revogar_cota = AsyncMock(
+        return_value=DevolverCotaResult(
+            sucesso=True,
+            status=StatusCota.CONFIRMADO,
+            mensagem="Cota devolvida com sucesso",
+            cotas=[],
+        )
+    )
+    mock.listar_cotas_barraca = AsyncMock(
+        return_value=ListarCotasResult(sucesso=True, cotas=[])
+    )
     return mock
 
 
@@ -114,7 +185,10 @@ def mock_estoque_insuficiente() -> EstoqueClient:
     )
     mock.release_reserva = AsyncMock(return_value=ReleaseResult(sucesso=True, mensagem="OK"))
 
-    async def _consultar_zerado(item_id: uuid.UUID) -> ItemEstoqueResult | None:
+    async def _consultar_zerado(
+        item_id: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+    ) -> ItemEstoqueResult | None:
         return ItemEstoqueResult(
             item_id=item_id,
             nome="Item Sem Estoque",
@@ -123,6 +197,30 @@ def mock_estoque_insuficiente() -> EstoqueClient:
         )
 
     mock.consultar_item = AsyncMock(side_effect=_consultar_zerado)
+    mock.alocar_cota_terminal = AsyncMock(
+        return_value=AlocarCotaResult(
+            sucesso=False,
+            status=StatusCota.ESTOQUE_INSUFICIENTE,
+            mensagem="Estoque insuficiente para alocação",
+        )
+    )
+    mock.confirmar_consumo_cota = AsyncMock(
+        return_value=ConsumoCotaResult(
+            sucesso=False,
+            status=StatusCota.COTA_INSUFICIENTE,
+            mensagem="Cota insuficiente no terminal",
+        )
+    )
+    mock.devolver_ou_revogar_cota = AsyncMock(
+        return_value=DevolverCotaResult(
+            sucesso=False,
+            status=StatusCota.COTA_NAO_ENCONTRADA,
+            mensagem="Nenhuma cota encontrada",
+        )
+    )
+    mock.listar_cotas_barraca = AsyncMock(
+        return_value=ListarCotasResult(sucesso=True, cotas=[])
+    )
     return mock
 
 
@@ -146,9 +244,17 @@ def make_test_token(
     vendedor_id: uuid.UUID = TEST_VENDEDOR_ID,
     expired: bool = False,
     secret: str = TEST_JWT_SECRET,
+    role: str | None = "BARRACA",
+    barraca_id: uuid.UUID | None = BARRACA_PADRAO_ID,
+    incluir_barraca_id: bool = True,
 ) -> str:
     exp = datetime.now(timezone.utc) + (timedelta(seconds=-1) if expired else timedelta(hours=1))
-    return jwt.encode({"sub": str(vendedor_id), "exp": exp}, secret, algorithm="HS256")
+    claims: dict[str, object] = {"sub": str(vendedor_id), "exp": exp}
+    if role is not None:
+        claims["role"] = role
+    if incluir_barraca_id and barraca_id is not None and role != "ADMIN":
+        claims["barraca_id"] = str(barraca_id)
+    return jwt.encode(claims, secret, algorithm="HS256")
 
 
 # ---------------------------------------------------------------------------
