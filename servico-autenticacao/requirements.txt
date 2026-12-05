@@ -6,6 +6,7 @@
 # --- Framework REST ---
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
+httpx==0.27.2            # cliente OAuth 2.0 (issue #62)
 
 # --- Banco de dados (async) ---
 sqlalchemy==2.0.35

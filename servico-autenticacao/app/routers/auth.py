@@ -1,15 +1,14 @@
-"""Rotas públicas de autenticação: login, refresh e perfil."""
+"""Rotas públicas de autenticação: login, OAuth, refresh e perfil."""
 
 from __future__ import annotations
 
-from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.auditoria import registrar_auditoria, registrar_falha_login
 from app.deps import get_current_user, get_sessao
 from app.models.entities import Barraca, RefreshToken, Usuario
 from app.schemas import (
@@ -21,12 +20,12 @@ from app.schemas import (
 )
 from app.security import (
     criar_access_token,
-    gerar_refresh_token,
     hash_refresh_token,
     queimar_tempo_senha,
     verificar_senha,
 )
-from app.utils import expirado, utcnow
+from app.tokens import emitir_refresh_token
+from app.utils import expirado
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -34,19 +33,8 @@ SessaoDep = Annotated[AsyncSession, Depends(get_sessao)]
 UsuarioDep = Annotated[Usuario, Depends(get_current_user)]
 
 
-async def _emitir_refresh_token(sessao: AsyncSession, usuario: Usuario) -> str:
-    """Cria e persiste um refresh token opaco; devolve o valor em claro (uma vez)."""
-    token = gerar_refresh_token()
-    sessao.add(
-        RefreshToken(
-            usuario_id=usuario.id,
-            token_hash=hash_refresh_token(token),
-            expira_em=utcnow() + timedelta(days=settings.refresh_token_expire_days),
-            revogado=False,
-        )
-    )
-    await sessao.flush()
-    return token
+def _auth_method(usuario: Usuario) -> str:
+    return "oauth2" if usuario.oauth_provider in {"google", "github"} else "password"
 
 
 async def _validar_acesso(usuario: Usuario, sessao: AsyncSession) -> Barraca | None:
@@ -74,10 +62,11 @@ async def _validar_acesso(usuario: Usuario, sessao: AsyncSession) -> Barraca | N
 
 
 @router.post("/login", response_model=TokenResponse, summary="Autentica credencial")
-async def login(dados: LoginRequest, sessao: SessaoDep) -> TokenResponse:
+async def login(dados: LoginRequest, sessao: SessaoDep, request: Request) -> TokenResponse:
     """Autentica a credencial compartilhada da barraca ou o login mestre.
 
     A falha de credencial é sempre o mesmo 401: não revela se o login existe.
+    Cada tentativa (sucesso ou falha) gera um evento de auditoria.
     """
     usuario = (
         await sessao.execute(select(Usuario).where(Usuario.login == dados.login))
@@ -86,6 +75,12 @@ async def login(dados: LoginRequest, sessao: SessaoDep) -> TokenResponse:
     if usuario is None:
         # Gasta o mesmo tempo do caminho feliz: evita enumeração por timing.
         queimar_tempo_senha(dados.senha)
+        await registrar_falha_login(
+            sessao,
+            motivo="Credenciais inválidas",
+            request=request,
+            login=dados.login,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenciais inválidas",
@@ -93,28 +88,59 @@ async def login(dados: LoginRequest, sessao: SessaoDep) -> TokenResponse:
         )
 
     if not verificar_senha(dados.senha, usuario.senha_hash):
+        await registrar_falha_login(
+            sessao,
+            motivo="Credenciais inválidas",
+            request=request,
+            usuario=usuario,
+            login=dados.login,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenciais inválidas",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    await _validar_acesso(usuario, sessao)
+    try:
+        barraca = await _validar_acesso(usuario, sessao)
+    except HTTPException as exc:
+        await registrar_falha_login(
+            sessao,
+            motivo=str(exc.detail),
+            request=request,
+            usuario=usuario,
+            login=dados.login,
+        )
+        raise
 
-    access_token, expires_in = criar_access_token(usuario)
-    refresh_token = await _emitir_refresh_token(sessao, usuario)
+    access_token, expires_in = criar_access_token(usuario, auth_method="password")
+    refresh_token = await emitir_refresh_token(sessao, usuario)
+    await registrar_auditoria(
+        sessao,
+        acao="LOGIN_LOCAL",
+        usuario=usuario,
+        recurso_tipo="usuario",
+        recurso_id=str(usuario.id),
+        detalhes={"login": usuario.login, "auth_method": "password"},
+        request=request,
+    )
 
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         expires_in=expires_in,
-        role=usuario.role,
+        role=usuario.role,  # type: ignore[arg-type]
         barraca_id=usuario.barraca_id,
+        nome=usuario.nome,
+        email=usuario.email,
+        oauth_provider=usuario.oauth_provider or "local",
+        auth_method="password",
+        nome_barraca=barraca.nome if barraca is not None else None,
     )
 
 
 @router.post("/refresh", response_model=AccessTokenResponse, summary="Renova o access token")
-async def refresh(dados: RefreshRequest, sessao: SessaoDep) -> AccessTokenResponse:
+async def refresh(dados: RefreshRequest, sessao: SessaoDep, request: Request) -> AccessTokenResponse:
     """Troca um refresh token válido por um novo access token."""
     registro = (
         await sessao.execute(
@@ -123,6 +149,13 @@ async def refresh(dados: RefreshRequest, sessao: SessaoDep) -> AccessTokenRespon
     ).scalar_one_or_none()
 
     if registro is None or registro.revogado or expirado(registro.expira_em):
+        usuario = await sessao.get(Usuario, registro.usuario_id) if registro is not None else None
+        await registrar_falha_login(
+            sessao,
+            motivo="Refresh token inválido ou expirado",
+            request=request,
+            usuario=usuario,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token inválido ou expirado",
@@ -130,14 +163,37 @@ async def refresh(dados: RefreshRequest, sessao: SessaoDep) -> AccessTokenRespon
 
     usuario = await sessao.get(Usuario, registro.usuario_id)
     if usuario is None:
+        await registrar_falha_login(
+            sessao,
+            motivo="Refresh token sem usuário válido",
+            request=request,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token inválido ou expirado",
         )
 
-    await _validar_acesso(usuario, sessao)
+    try:
+        await _validar_acesso(usuario, sessao)
+    except HTTPException as exc:
+        await registrar_falha_login(
+            sessao,
+            motivo=str(exc.detail),
+            request=request,
+            usuario=usuario,
+        )
+        raise
 
-    access_token, expires_in = criar_access_token(usuario)
+    access_token, expires_in = criar_access_token(usuario, auth_method=_auth_method(usuario))
+    await registrar_auditoria(
+        sessao,
+        acao="REFRESH_TOKEN",
+        usuario=usuario,
+        recurso_tipo="usuario",
+        recurso_id=str(usuario.id),
+        detalhes={"auth_method": _auth_method(usuario)},
+        request=request,
+    )
     return AccessTokenResponse(access_token=access_token, expires_in=expires_in)
 
 
@@ -150,9 +206,13 @@ async def me(usuario: UsuarioDep, sessao: SessaoDep) -> MeResponse:
         id=usuario.id,
         nome=usuario.nome,
         login=usuario.login,
-        role=usuario.role,
+        role=usuario.role,  # type: ignore[arg-type]
         ativo=usuario.ativo,
         barraca_id=usuario.barraca_id,
         barraca_nome=barraca.nome if barraca else None,
         barraca_ativa=barraca.ativa if barraca else None,
+        email=usuario.email,
+        oauth_provider=usuario.oauth_provider or "local",
+        auth_method=_auth_method(usuario),
+        avatar_url=usuario.avatar_url,
     )
