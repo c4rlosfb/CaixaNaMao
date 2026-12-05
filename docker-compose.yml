@@ -142,6 +142,13 @@ services:
       DEBUG: 0
     volumes:
       - localstack_data:/var/lib/localstack
+      - ./infra/localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:4566/_localstack/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   # ---------------------------------------------------------------------------
   # Microsservicos — descomentados na Sprint 2
@@ -245,6 +252,41 @@ services:
       test:
         - CMD-SHELL
         - python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health').status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # Serviço de Notificações — consumidor assíncrono AWS SQS (ADR-005 / Issue #19)
+  # ---------------------------------------------------------------------------
+  servico-notificacoes:
+    build:
+      context: ./servico-notificacoes
+      dockerfile: Dockerfile
+    ports:
+      - "8003:8003"
+    environment:
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://localstack:4566}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      SQS_QUEUE_PEDIDOS: ${SQS_QUEUE_PEDIDOS:-caixanamao-pedidos-criados}
+      SQS_QUEUE_ESTOQUE: ${SQS_QUEUE_ESTOQUE:-caixanamao-estoque-atualizado}
+      SQS_WAIT_TIME_SECONDS: ${SQS_WAIT_TIME_SECONDS:-10}
+      REDIS_URL: redis://redis:6379/0
+      LIMIAR_ESTOQUE_BAIXO: ${LIMIAR_ESTOQUE_BAIXO:-3}
+      WEBHOOK_NOTIFICACOES_URL: ${WEBHOOK_NOTIFICACOES_URL:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8003/health').status == 200 else 1)"
       interval: 10s
       timeout: 5s
       retries: 5

@@ -70,3 +70,16 @@ services:
     restart: unless-stopped
     ports: !override
       - "127.0.0.1:4566:4566"
+
+  # Consumidor assíncrono AWS SQS (Issue #19): porta de diagnóstico apenas em loopback.
+  # `!override` em `depends_on` evita puxar o LocalStack (512 MB) quando apontado para AWS SQS real.
+  servico-notificacoes:
+    restart: unless-stopped
+    environment:
+      # Em homologação, defina AWS_ENDPOINT_URL vazio para AWS SQS real (ou http://localstack:4566).
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-}
+    depends_on: !override
+      redis:
+        condition: service_healthy
+    ports: !override
+      - "127.0.0.1:8003:8003"
