@@ -47,21 +47,31 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+CORS_METHODS = ["GET", "POST", "PATCH", "OPTIONS"]
+CORS_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    "Idempotency-Key",
+    "X-Correlation-ID",
+    "X-Request-ID",
+    "X-Terminal-ID",
+]
+CORS_EXPOSE_HEADERS = ["X-Correlation-ID", "X-Request-ID"]
+
+
+def aplicar_cors(aplicacao: FastAPI, allow_origins: list[str] | None = None) -> None:
+    """Aplica o middleware CORS com a configuração padrão do servico-pedidos."""
+    aplicacao.add_middleware(
+        CORSMiddleware,
+        allow_origins=allow_origins if allow_origins is not None else settings.cors_origins_list,
+        allow_methods=CORS_METHODS,
+        allow_headers=CORS_HEADERS,
+        expose_headers=CORS_EXPOSE_HEADERS,
+    )
+
+
 app.add_middleware(CorrelationMiddleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-    allow_headers=[
-        "Authorization",
-        "Content-Type",
-        "Idempotency-Key",
-        "X-Correlation-ID",
-        "X-Request-ID",
-        "X-Terminal-ID",
-    ],
-    expose_headers=["X-Correlation-ID", "X-Request-ID"],
-)
+aplicar_cors(app)
 
 app.include_router(pedidos.router)
 app.include_router(produtos.router)

@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.pedido import ItemPedidoCreate
 
@@ -131,6 +131,14 @@ class SincronizarOfflineRequest(BaseModel):
         default=False,
         description="Se true, devolve automaticamente o saldo remanescente da cota após o lote",
     )
+
+    @model_validator(mode="after")
+    def validar_lote_nao_vazio(self) -> SincronizarOfflineRequest:
+        if not self.vendas and not self.devolver_cota_restante:
+            raise ValueError(
+                "Informe ao menos uma venda para sincronizar ou marque devolver_cota_restante=true"
+            )
+        return self
 
 
 StatusSyncVenda = Literal[

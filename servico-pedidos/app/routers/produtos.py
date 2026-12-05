@@ -82,9 +82,10 @@ async def get_dev_tokens() -> dict[str, str]:
     response_model=list[ProdutoResponse],
     summary="Lista os produtos do catálogo com saldo atual de estoque",
     description=(
-        "Retorna os produtos do catálogo filtrados pela barraca do JWT autenticado "
-        "(ou Barraca 01 por padrão sem token, preservando a UI de demonstração), "
-        "consultando o saldo atual de cada item via gRPC no servico-estoque."
+        "Retorna os produtos do catálogo filtrados estritamente pelo `barraca_id` "
+        "presente no JWT autenticado (ou todos/por filtro para `ADMIN`), consultando "
+        "o saldo atual via gRPC no servico-estoque. Acesso sem token é recusado (401), "
+        "exceto quando `PERMITIR_CATALOGO_PUBLICO_DEMO=true`."
     ),
 )
 async def listar_produtos(
@@ -97,6 +98,12 @@ async def listar_produtos(
 ) -> list[ProdutoResponse]:
     """Retorna os produtos do tenant com os saldos atualizados de estoque em tempo real."""
     if current_user is None:
+        if not settings.permitir_catalogo_publico_demo:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Autenticação necessária",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         tenant_id: uuid.UUID | None = BARRACA_PADRAO_ID
     elif current_user.is_admin:
         tenant_id = barraca_id
@@ -136,6 +143,13 @@ async def get_produto(
     current_user: UsuarioOpcionalDep = None,
 ) -> ProdutoResponse:
     """Busca um produto no catálogo e seu saldo atual no estoque."""
+    if current_user is None and not settings.permitir_catalogo_publico_demo:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Autenticação necessária",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     base = CATALOGO_PRODUTOS_MAP.get(produto_id)
     if not base:
         raise HTTPException(
@@ -143,11 +157,12 @@ async def get_produto(
             detail=f"Produto {produto_id} não encontrado no catálogo",
         )
 
-    if (
-        current_user is not None
-        and not current_user.is_admin
-        and base["barraca_id"] != current_user.barraca_id
-    ):
+    tenant_esperado = (
+        BARRACA_PADRAO_ID
+        if current_user is None
+        else (None if current_user.is_admin else current_user.barraca_id)
+    )
+    if tenant_esperado is not None and base["barraca_id"] != tenant_esperado:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Produto {produto_id} não encontrado no catálogo",

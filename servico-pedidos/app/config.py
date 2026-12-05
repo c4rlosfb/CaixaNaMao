@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     # --- Demonstração / Desenvolvimento ---
     permitir_dev_tokens: bool = False
     permitir_reestoque_demo: bool = False
+    permitir_catalogo_publico_demo: bool = False
 
     @property
     def cors_origins_list(self) -> list[str]:

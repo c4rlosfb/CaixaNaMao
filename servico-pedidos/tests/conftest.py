@@ -38,6 +38,7 @@ from app.config import settings
 from app.dependencies import get_db
 from app.main import app
 from app.models.base import Base
+from app.tenancy import BARRACA_PADRAO_ID
 
 # ---------------------------------------------------------------------------
 # Banco de testes: SQLite async em arquivo (isolado por execução)
@@ -243,14 +244,15 @@ def make_test_token(
     vendedor_id: uuid.UUID = TEST_VENDEDOR_ID,
     expired: bool = False,
     secret: str = TEST_JWT_SECRET,
-    role: str | None = None,
-    barraca_id: uuid.UUID | None = None,
+    role: str | None = "BARRACA",
+    barraca_id: uuid.UUID | None = BARRACA_PADRAO_ID,
+    incluir_barraca_id: bool = True,
 ) -> str:
     exp = datetime.now(timezone.utc) + (timedelta(seconds=-1) if expired else timedelta(hours=1))
     claims: dict[str, object] = {"sub": str(vendedor_id), "exp": exp}
     if role is not None:
         claims["role"] = role
-    if barraca_id is not None:
+    if incluir_barraca_id and barraca_id is not None and role != "ADMIN":
         claims["barraca_id"] = str(barraca_id)
     return jwt.encode(claims, secret, algorithm="HS256")
 

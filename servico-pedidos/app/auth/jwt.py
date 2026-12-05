@@ -40,7 +40,11 @@ class TokenPayload:
                 uuid.UUID(str(raw_barraca_id)) if raw_barraca_id is not None else None
             )
         elif raw_barraca_id is None:
-            # Retrocompatibilidade com tokens antigos/demo sem claim `barraca_id`.
+            # Em produção/homologação (`permitir_dev_tokens=False`), `barraca_id` é
+            # obrigatório para tokens BARRACA. O fallback para a barraca padrão só é
+            # liberado explicitamente quando `PERMITIR_DEV_TOKENS=true`.
+            if not settings.permitir_dev_tokens:
+                raise ValueError("Campo 'barraca_id' obrigatório para role BARRACA")
             self.barraca_id = BARRACA_PADRAO_ID
         else:
             self.barraca_id = uuid.UUID(str(raw_barraca_id))

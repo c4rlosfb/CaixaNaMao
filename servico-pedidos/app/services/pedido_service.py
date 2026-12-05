@@ -376,7 +376,9 @@ class PedidoService:
             except SQLAlchemyError:
                 await self._db.rollback()
                 logger.exception(
-                    "Falha ao persistir venda offline %s (barraca=%s, terminal=%s)",
+                    "RECONCILIACAO NECESSARIA: cota Escrow já debitada no servico-estoque "
+                    "para pedido=%s (barraca=%s, terminal=%s), mas o commit em pedidos_db "
+                    "falhou; o reenvio do PWA recuperará via idempotência (ja_processado)",
                     venda.pedido_id,
                     barraca_id,
                     payload.terminal_id,
@@ -509,6 +511,16 @@ class PedidoService:
 
         if pedido.status == StatusPedido.CANCELADO:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Pedido já cancelado")
+
+        if pedido.terminal_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Vendas sincronizadas offline já tiveram a cota Escrow consumida "
+                    "definitivamente e não suportam cancelamento via ReleaseReserva; "
+                    "utilize a devolução de cota para saldo não vendido ou estorno manual"
+                ),
+            )
 
         # Libera estoque para cada item no tenant do pedido
         for item in pedido.itens:

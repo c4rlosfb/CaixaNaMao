@@ -21,6 +21,8 @@ from app.clients.estoque_client import (
     ListarCotasResult,
     StatusCota,
 )
+from app.config import settings
+from app.models.enums import StatusPedido
 from app.models.pedido import Pedido
 from app.services.pedido_service import aguardar_publicacoes
 from app.tenancy import BARRACA_01_ID, BARRACA_02_ID
@@ -493,3 +495,94 @@ async def test_rotas_admin_negam_acesso_para_role_barraca(client: AsyncClient) -
         headers=headers,
     )
     assert r_revogar.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Regressões do review do PR #70 (cancelamento offline, lote vazio, gates)
+# ---------------------------------------------------------------------------
+
+
+async def test_cancelar_pedido_offline_retorna_409_sem_chamar_release_reserva(
+    client: AsyncClient,
+    db_session,
+    mock_estoque_ok: EstoqueClient,
+) -> None:
+    """Venda sincronizada offline não pode ser cancelada via ReleaseReserva (review PR #70)."""
+    vendedor_id = uuid.uuid4()
+    terminal_id = uuid.uuid4()
+    pedido_id = uuid.uuid4()
+    headers = _headers_barraca(BARRACA_01_ID, vendedor_id=vendedor_id)
+
+    sync_resp = await client.post(
+        "/pedidos/sincronizar-offline",
+        json={
+            "terminal_id": str(terminal_id),
+            "vendas": [
+                {
+                    "pedido_id": str(pedido_id),
+                    "criado_em_offline": "2026-11-29T14:20:00Z",
+                    "itens": [
+                        {"item_id": str(COXINHA_ID), "quantidade": 2, "preco_unitario": "5.50"}
+                    ],
+                }
+            ],
+        },
+        headers=headers,
+    )
+    assert sync_resp.status_code == 200
+    assert sync_resp.json()["resultados"][0]["status"] == "SINCRONIZADO"
+
+    cancel_resp = await client.patch(f"/pedidos/{pedido_id}/cancelar", headers=headers)
+    assert cancel_resp.status_code == 409
+    assert "offline" in cancel_resp.json()["detail"].lower()
+    mock_estoque_ok.release_reserva.assert_not_awaited()
+
+    pedido = await db_session.get(Pedido, pedido_id)
+    assert pedido is not None
+    assert pedido.status == StatusPedido.CONFIRMADO
+
+
+async def test_sincronizar_offline_lote_vazio_sem_devolucao_retorna_422(
+    client: AsyncClient,
+) -> None:
+    resp = await client.post(
+        "/pedidos/sincronizar-offline",
+        json={
+            "terminal_id": str(uuid.uuid4()),
+            "vendas": [],
+            "devolver_cota_restante": False,
+        },
+        headers=_headers_barraca(BARRACA_01_ID),
+    )
+    assert resp.status_code == 422
+
+
+async def test_produtos_sem_token_retorna_401_por_padrao_e_respeita_flag_demo(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "permitir_catalogo_publico_demo", False)
+    assert (await client.get("/produtos")).status_code == 401
+    assert (await client.get(f"/produtos/{COXINHA_ID}")).status_code == 401
+
+    monkeypatch.setattr(settings, "permitir_catalogo_publico_demo", True)
+    resp = await client.get("/produtos")
+    assert resp.status_code == 200
+    assert len(resp.json()) == 4
+    assert all(p["barraca_id"] == str(BARRACA_01_ID) for p in resp.json())
+
+
+async def test_jwt_barraca_sem_barraca_id_exige_flag_dev_tokens(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token_legado = make_test_token(role="BARRACA", incluir_barraca_id=False)
+    headers = {"Authorization": f"Bearer {token_legado}"}
+
+    monkeypatch.setattr(settings, "permitir_dev_tokens", False)
+    assert (await client.get("/produtos", headers=headers)).status_code == 401
+
+    monkeypatch.setattr(settings, "permitir_dev_tokens", True)
+    resp = await client.get("/produtos", headers=headers)
+    assert resp.status_code == 200
+    assert len(resp.json()) == 4
