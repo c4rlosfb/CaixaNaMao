@@ -44,10 +44,18 @@ export function salvarEstadoPkce({ provider, codeVerifier, state, redirectUri })
   sessionStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify(payload));
 }
 
+const PKCE_TTL_MS = 10 * 60 * 1000; // 10 minutos
+
 export function lerEstadoPkce() {
   try {
     const bruto = sessionStorage.getItem(PKCE_STORAGE_KEY);
-    return bruto ? JSON.parse(bruto) : null;
+    if (!bruto) return null;
+    const parsed = JSON.parse(bruto);
+    if (!parsed || typeof parsed.criadoEm !== "number" || Date.now() - parsed.criadoEm > PKCE_TTL_MS) {
+      limparEstadoPkce();
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }

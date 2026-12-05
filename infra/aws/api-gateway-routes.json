@@ -34,8 +34,7 @@
       "routes": [
         "ANY /auth",
         "ANY /auth/{proxy+}",
-        "ANY /audit",
-        "ANY /audit/{proxy+}"
+        "GET /audit/acoes"
       ]
     },
     {

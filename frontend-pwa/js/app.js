@@ -676,10 +676,17 @@ function bindEventos() {
 
   $("btn-sair").addEventListener("click", async () => {
     await limparSessaoAuth();
+    limparEstadoPkce();
     state.auth = null;
     state.catalogo = [];
     state.filaVendas = [];
+    state.auditoriaPdv = [];
+    state.auditoriaAdmin = [];
     state.carrinho.clear();
+    const tbPdv = $("tabela-audit-pdv");
+    const tbAdmin = $("tabela-audit-admin");
+    if (tbPdv) tbPdv.innerHTML = "";
+    if (tbAdmin) tbAdmin.innerHTML = "";
     configurarClienteApi({ token: null });
     renderizarTelas();
   });
@@ -905,10 +912,14 @@ async function iniciarLoginOAuth(provider) {
       throw new Error(`Esquema não permitido na URL de autorização OAuth: ${parsedUrl.protocol}`);
     }
 
+    if (!data.state || String(data.state).trim() === "") {
+      throw new Error("Servidor não retornou parâmetro anti-CSRF (state) para iniciar o OAuth 2.0.");
+    }
+
     salvarEstadoPkce({
       provider,
       codeVerifier,
-      state: data.state || null,
+      state: String(data.state),
       redirectUri,
     });
 
@@ -952,7 +963,7 @@ async function processarCallbackOAuthSePresente() {
   try {
     const resp = await api.oauthCallback(pkce.provider, {
       code,
-      state: returnedState || pkce.state || "",
+      state: returnedState,
       codeVerifier: pkce.codeVerifier,
       redirectUri: pkce.redirectUri || obterRedirectUriAtual(),
     });
@@ -1024,10 +1035,25 @@ function renderizarTabelaAuditoria(escopo, itens) {
           : `<span class="badge">Local</span>`;
       const barracaTxt = ev.barraca_id ? esc(String(ev.barraca_id).slice(0, 8)) + "…" : "Global";
       const terminalTxt = ev.terminal_id ? ` / TID ${esc(String(ev.terminal_id).slice(0, 8))}` : "";
-      const statusOk = String(ev.status || "OK").toUpperCase() === "OK";
+      // Contrato Issue #62 usa `sucesso: boolean` (fallback para `status` textual)
+      const statusOk =
+        typeof ev.sucesso === "boolean"
+          ? ev.sucesso
+          : String(ev.status || "").toUpperCase() === "OK";
+      const statusTexto =
+        typeof ev.sucesso === "boolean"
+          ? ev.sucesso
+            ? "OK"
+            : "FALHA"
+          : String(ev.status || "FALHA");
       const statusBadge = statusOk
         ? `<span class="badge badge-online">OK</span>`
-        : `<span class="badge badge-offline">${esc(ev.status || "FALHA")}</span>`;
+        : `<span class="badge badge-offline">${esc(statusTexto)}</span>`;
+      const recursoTexto =
+        ev.recurso ||
+        (ev.recurso_tipo
+          ? `${ev.recurso_tipo}${ev.recurso_id ? `:${ev.recurso_id}` : ""}`
+          : ev.servico_origem || "—");
       const cid = ev.correlation_id
         ? `<span class="mono" title="${esc(ev.correlation_id)}">${esc(String(ev.correlation_id).slice(0, 13))}…</span>`
         : "—";
@@ -1041,7 +1067,7 @@ function renderizarTabelaAuditoria(escopo, itens) {
           </td>
           <td><code>${esc(ev.acao || "—")}</code></td>
           <td class="mono">${barracaTxt}${terminalTxt}</td>
-          <td>${esc(ev.recurso || ev.servico_origem || "—")}</td>
+          <td>${esc(recursoTexto)}</td>
           <td>${statusBadge}</td>
           <td>${cid}</td>
         </tr>

@@ -40,8 +40,9 @@ function criarEstadoInicial() {
         terminal_id: "demo-terminal-01",
         servico_origem: "servico-autenticacao",
         acao: "LOGIN_OAUTH",
-        recurso: "/auth/oauth/google/callback",
-        status: "OK",
+        recurso_tipo: "oauth_callback",
+        recurso_id: "google",
+        sucesso: true,
         correlation_id: gerarUUID(),
       },
       {
@@ -56,8 +57,9 @@ function criarEstadoInicial() {
         terminal_id: null,
         servico_origem: "servico-autenticacao",
         acao: "LOGIN_OAUTH",
-        recurso: "/auth/oauth/github/callback",
-        status: "OK",
+        recurso_tipo: "oauth_callback",
+        recurso_id: "github",
+        sucesso: true,
         correlation_id: gerarUUID(),
       },
     ],
@@ -69,7 +71,7 @@ function registrarAuditDemo(estado, entry) {
   estado.audit_logs.unshift({
     id: gerarUUID(),
     criado_em: new Date().toISOString(),
-    status: "OK",
+    sucesso: true,
     ...entry,
   });
 }
@@ -161,7 +163,9 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       terminal_id: null,
       servico_origem: "servico-autenticacao",
       acao: "LOGIN_OAUTH",
-      recurso: `/auth/oauth/${provider}/callback`,
+      recurso_tipo: "oauth_callback",
+      recurso_id: provider,
+      sucesso: true,
       correlation_id: cid,
     });
     salvarEstado(estado);
@@ -362,7 +366,9 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       terminal_id,
       servico_origem: "servico-pedidos",
       acao: "SYNC_OFFLINE",
-      recurso: `/pedidos/sincronizar-offline (${resultados.length} venda(s))`,
+      recurso_tipo: "lote_offline",
+      recurso_id: `${resultados.length}_vendas`,
+      sucesso: true,
       correlation_id: cid,
     });
     salvarEstado(estado);

@@ -1,12 +1,11 @@
 # Guia de Deploy e Homologação na AWS (EC2)
 
 > **Projeto:** CaixaNaMao  
-> **Sprint:** 2  
-> **Issue:** #8 — [Issue 7] Configurar ambiente AWS e realizar deploy inicial de container  
+> **Sprints:** 2, 3, 4 e 5  
+> **Issues:** #8, #15, #17, #18, #54 (ADR-007, ADR-009, ADR-010)  
 > **Autor:** LuanCasDias (Luan Dias)  
-> **Revisão técnica:** c4rlosfb  
-> **Status:** Em homologação  
-> **Issue atual:** #18 — TLS e Contexto Seguro HTTPS para o PWA (Sprint 4)  
+> **Revisão técnica:** c4rlosfb / EduardoTenorioNunes  
+> **Status:** Atualizado para Stack Completa + PWA (`nginx:alpine`) + Borda TLS  
 > **Última atualização:** 2026-12-04  
 
 ---
@@ -31,13 +30,16 @@ No arquivo de desenvolvimento local (`docker-compose.yml`), portas como PostgreS
 
 O `docker-compose.homolog.yml` faz uso da diretiva `!override` (disponível no Docker Compose $\ge$ 2.24) para substituir as regras de porta:
 
-| Serviço | Porta Interna | Ligação em Nuvem (`homolog`) | Acesso Externo (Internet) |
-| :--- | :---: | :---: | :---: |
-| **servico-pedidos** | `8000` | `0.0.0.0:8000` | **Liberado** (API REST pública) |
-| **servico-estoque** | `50051` (gRPC), `8002` (Health) | `127.0.0.1:50051`, `127.0.0.1:8002` | **Bloqueado** (loopback apenas) |
-| **postgres** | `5432` | `127.0.0.1:5432` | **Bloqueado** (loopback apenas) |
-| **redis** | `6379` | `127.0.0.1:6379` | **Bloqueado** (loopback apenas) |
-| **localstack** | `4566` | `127.0.0.1:4566` | **Bloqueado** (loopback apenas) |
+| Serviço | Porta Interna | Ligação em Nuvem (`homolog`) | Limite RAM (`t3.micro`) | Acesso Externo (Internet) |
+| :--- | :---: | :---: | :---: | :---: |
+| **servico-pedidos** | `8000` | `0.0.0.0:8000` | `256 MB` (`--workers 1`) | **Liberado** (API REST pública / API Gateway) |
+| **servico-autenticacao** | `8001` | `0.0.0.0:8001` | `224 MB` (`--workers 1`) | **Liberado** (JWT/RBAC / API Gateway) |
+| **frontend-pwa** | `80` (`nginx:stable-alpine`) | `127.0.0.1:8081` | `32 MB` (~7–10 MB RSS) | **Bloqueado** (loopback/túnel SSH — não colide com `edge-tls:8080/8443`) |
+| **servico-estoque** | `50051` (gRPC), `8002` (Health) | `127.0.0.1:50051`, `127.0.0.1:8002` | `224 MB` | **Bloqueado** (loopback apenas) |
+| **postgres** (primário) | `5432` | `127.0.0.1:5432` | `256 MB` (`shared_buffers=64MB`) | **Bloqueado** (loopback apenas) |
+| **postgres-replica** | `5432` | `127.0.0.1:5433` | `256 MB` (`shared_buffers=64MB`) | **Bloqueado** (loopback apenas) |
+| **redis** | `6379` | `127.0.0.1:6379` | `64 MB` (`maxmemory 48mb`) | **Bloqueado** (loopback apenas) |
+| **localstack** *(opcional)* | `4566` | `127.0.0.1:4566` | `512 MB` | **Bloqueado** (loopback apenas) |
 
 > [!NOTE]
 > Os serviços que escutam em `127.0.0.1` continuam perfeitamente acessíveis para a suíte de testes de integração e scripts executados dentro da própria instância EC2, mas ficam invisíveis para a internet.
@@ -69,8 +71,8 @@ Crie um Security Group denominado `caixanamao-homolog-sg` contendo as seguintes 
 | Tipo | Protocolo | Intervalo de Portas | Origem | Finalidade |
 | :--- | :---: | :---: | :---: | :--- |
 | **SSH** | TCP | `22` | `Meu IP /32` *(ou `0.0.0.0/0` se IP dinâmico)* | Acesso administrativo seguro via terminal |
-| **Custom TCP** | TCP | `8000` | `0.0.0.0/0` | Acesso à API REST do Serviço de Pedidos (e proxy do API Gateway) |
-| **Custom TCP** | TCP | `8001` | `0.0.0.0/0` | Acesso ao Serviço de Autenticação via AWS API Gateway (Sprint 4) |
+| **Custom TCP** | TCP | `8000` | `0.0.0.0/0` | Acesso à API REST do Serviço de Pedidos (e proxy do API Gateway — Topologia A) |
+| **Custom TCP** | TCP | `8001` | `0.0.0.0/0` | Acesso ao Serviço de Autenticação via AWS API Gateway (Topologia A) |
 
 > [!IMPORTANT]
 > Nenhuma outra porta (como `5432`, `5433`, `6379` ou `50051`) deve constar nas regras de entrada do Security Group.
@@ -133,15 +135,20 @@ bash scripts/deploy.sh
 
 ### 5.1 O que o script executa automaticamente:
 1. **Valida versões** do Docker e Docker Compose (garantindo compatibilidade com Compose v2);
-2. **Gera segredos criptográficos:** se não houver um `.env`, cria-o a partir de `.env.example` populando `POSTGRES_PASSWORD` e `JWT_SECRET` com strings pseudoaleatórias de 24 bytes (hexadecimal de 48 caracteres);
-3. **Sobe os microsserviços:** executa o build dos containers combinando `docker-compose.yml` e `docker-compose.homolog.yml`;
-4. **Polling de integridade (Health Check):** aguarda os endpoints de health dos serviços (`:8000/health` e `:8002/health`) responderem com HTTP 200 (timeout de 240 segundos);
-5. **Resolução de IP:** consulta o serviço de metadados da AWS (IMDSv2 com fallback) e exibe as URLs de teste formatadas no console.
+2. **Verifica o Swap de 2 GB na `t3.micro`:** alerta se o Swap ativo for menor que `1900 MB` (ou cria/ativa `/swapfile` de 2 GB automaticamente quando executado com `--criar-swap`);
+3. **Gera segredos criptográficos e CORS:** se não houver um `.env`, cria-o a partir de `.env.example` populando `POSTGRES_PASSWORD`, `PEDIDOS_DB_PASSWORD`, `ESTOQUE_DB_PASSWORD`, `AUTH_DB_PASSWORD`, `REPLICATION_PASSWORD` e `JWT_SECRET` com strings aleatórias de 48 caracteres hexadecimais; quando `--pwa-origin <URL>` é informado, inclui a origem HTTPS em `CORS_ALLOWED_ORIGINS`;
+4. **Sobe os microsserviços e o PWA:** executa o build dos containers combinando `docker-compose.yml` e `docker-compose.homolog.yml` (ou também `docker-compose.tls.yml` quando executado com `--tls`), com limites de memória, `--workers 1` e Redis em `noeviction` (ADR-004);
+5. **Polling de integridade (Health Check):** aguarda `:8000/health` (pedidos), `:8001/health` (autenticação), `:8002/health` (estoque) e `:8081/healthz` (PWA em loopback) — ou `:8080/edge-health` com `--tls` — responderem com HTTP 200 (timeout de 240 segundos);
+6. **Resolução de IP:** consulta o serviço de metadados da AWS (IMDSv2 com fallback) e exibe as URLs de teste, o comando do API Gateway e os comandos de auditoria de memória.
 
 ### 5.2 Comandos Úteis do Script
+* **Criar Swap automaticamente (se ausente) e já configurar CORS para o PWA em HTTPS:**
+  ```bash
+  bash scripts/deploy.sh --criar-swap --pwa-origin https://<usuario>.github.io
+  ```
 * **Subir incluindo o LocalStack (para testes com AWS SQS):**
   ```bash
-  SERVICOS="postgres redis servico-estoque servico-pedidos localstack" bash scripts/deploy.sh
+  SERVICOS="postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos frontend-pwa localstack" bash scripts/deploy.sh
   ```
 * **Derrubar a stack completa:**
   ```bash
@@ -186,7 +193,31 @@ Como o IP público da instância EC2 no AWS Academy Sandbox muda a cada sessão,
    *(Para remover as entradas do `crontab` futuramente: `bash scripts/setup_duckdns.sh --remove`.)*
 3. **Atenção ao TTL:** O DuckDNS utiliza **TTL de 60 segundos**. Após uma troca de IP da instância, aguarde até 1 minuto caso o cliente ainda resolva o endereço anterior.
 
-### 5.5 Configuração de OAuth 2.0 (PKCE) e Redirect URI HTTPS (Issue #64)
+### 5.5 Estratégia HTTPS Fim a Fim para o PWA no AWS Academy Sandbox (ADR-010)
+Service Workers e instalação PWA exigem **Contexto Seguro (HTTPS ou `localhost`)**, mas o IP público da EC2 no Sandbox muda a cada sessão. O fluxo fim a fim após cada novo provisionamento é:
+
+1. **Suba a stack na nova EC2 com Swap + origem HTTPS do PWA no CORS:**
+   ```bash
+   bash scripts/deploy.sh --criar-swap --pwa-origin https://<seu-pwa-https>
+   ```
+2. **Atualize o destino do AWS API Gateway (borda HTTPS das APIs — Issue #15):**
+   ```bash
+   bash scripts/configurar_api_gateway.sh \
+     --ec2-host <NOVO-IP-OU-DUCKDNS> \
+     --pwa-origin https://<seu-pwa-https>
+   ```
+   O script preserva o `ApiId` (URL `https://<api-id>.execute-api.us-east-1.amazonaws.com` estável durante a sessão) e redireciona `/auth/*` e `GET /audit/acoes` (`:8001`) e `/pedidos/*`, `/produtos/*`, `/estoque/cotas/*`, `/admin/*` (`:8000`) com `overwrite:path`.
+3. **Acesse o PWA em contexto seguro:**
+   - **Produção/Demo em nuvem:** sirva os arquivos estáticos de `frontend-pwa/` via **GitHub Pages**, **AWS S3 + CloudFront** ou **Nginx com TLS** (Issue #18);
+   - **Homologação rápida via túnel SSH** (sem abrir porta HTTP do PWA na internet):
+     ```bash
+     ssh -i caixanamao-key.pem -L 8080:127.0.0.1:8081 -L 8000:127.0.0.1:8000 -L 8001:127.0.0.1:8001 ubuntu@<IP-EC2>
+     ```
+     e abra `http://localhost:8080/` (contexto seguro reconhecido pelo navegador; o container `frontend-pwa` escuta em `127.0.0.1:8081` na EC2, sem conflitar com a borda `edge-tls:8080/8443` da §7).
+4. **Configure a URL da API em runtime na tela inicial do PWA:**
+   Informe `https://<api-id>.execute-api.us-east-1.amazonaws.com` no campo *URL da API*, clique em **Salvar URL** e **Testar /health** (nenhum IP fica hardcoded no build do PWA).
+
+### 5.6 Configuração de OAuth 2.0 (PKCE) e Redirect URI HTTPS (Issue #64)
 Para habilitar o login com **Google** ou **GitHub** no PWA com registro automático na trilha de auditoria (`GET /audit/acoes`):
 
 1. **Cadastre a Redirect URI HTTPS** no painel do provedor apontando exatamente para a URL pública onde o `frontend-pwa/` está hospedado (ex.: GitHub Pages `https://<usuario>.github.io/CaixaNaMao/`, CloudFront ou `http://localhost:8080/` em homologação via túnel SSH):
@@ -201,8 +232,8 @@ Para habilitar o login com **Google** ou **GitHub** no PWA com registro automát
    OAUTH_ADMIN_EMAILS=seu-email-admin@gmail.com
    CORS_ALLOWED_ORIGINS=http://localhost:8080,https://<usuario>.github.io
    ```
-   *(O `INTERNAL_AUDIT_TOKEN` é gerado automaticamente pelo `scripts/deploy.sh` ao criar um `.env` novo.)*
-3. **Atualize o AWS API Gateway** para rotear `/auth/oauth/{proxy+}` e `/audit/{proxy+}` para o `servico-autenticacao:8001` com CORS liberado para a origem do PWA:
+   *(O `INTERNAL_AUDIT_TOKEN` é gerado automaticamente pelo `scripts/deploy.sh` ao criar ou atualizar um `.env` sem esse token.)*
+3. **Atualize o AWS API Gateway** para rotear `/auth/*` e `GET /audit/acoes` para o `servico-autenticacao:8001` (mantendo `POST /audit/events` restrito à rede interna Docker) com CORS liberado para a origem do PWA:
    ```bash
    bash scripts/configurar_api_gateway.sh \
      --ec2-host <IP-OU-DUCKDNS> \
@@ -239,6 +270,27 @@ pip install -r tests/integracao/requirements.txt
 pytest tests/integracao -q
 ```
 * **Evidência:** Capture a saída do terminal com o resultado de **19 passed**, comprovando que os serviços interagem com o banco e o gRPC perfeitamente sob o runtime da nuvem.
+
+### 6.3 Teste 3: Auditoria de Memória, OOM Killer e Isolamento de Portas (`t3.micro`)
+Na instância EC2 com a stack completa em execução:
+```bash
+# 1. Confirmar 2 GB de Swap ativo e memória saudável
+free -m
+
+# 2. Conferir consumo por container (frontend-pwa deve ficar abaixo de 25 MB RAM)
+docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}"
+
+# 3. Confirmar zero ocorrências de OOM Killer no kernel
+dmesg | grep -i oom || echo "OK: nenhum evento de OOM Killer"
+
+# 4. Confirmar isolamento de portas (5432, 5433, 6379, 50051 e 8081 apenas em 127.0.0.1)
+ss -tulpn | grep -E ':(5432|5433|6379|50051|8000|8001|8002|8081)\b'
+
+# 5. Confirmar headers de Service Worker e MIME do manifest no Nginx do PWA
+curl -i http://127.0.0.1:8081/sw.js | head -n 15
+curl -i http://127.0.0.1:8081/manifest.json | head -n 15
+curl -i http://127.0.0.1:8081/healthz
+```
 
 ---
 

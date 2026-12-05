@@ -41,7 +41,7 @@ CW_CONFIG="${APP_DIR}/infra/aws/cloudwatch-agent-config.json"
 if [ ! -x /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl ]; then
     echo "==> [userdata] Baixando e instalando amazon-cloudwatch-agent..."
     if curl -fsSL "https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb" -o /tmp/cw-agent.deb; then
-        dpkg -i /tmp/cw-agent.deb
+        dpkg -i /tmp/cw-agent.deb || echo "[AVISO][userdata] Falha ao instalar amazon-cloudwatch-agent.deb (continuando bootstrap)" >&2
         rm -f /tmp/cw-agent.deb
     else
         echo "[AVISO][userdata] Falha ao baixar amazon-cloudwatch-agent.deb" >&2

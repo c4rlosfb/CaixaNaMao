@@ -53,7 +53,7 @@ self.addEventListener("fetch", (event) => {
       url.searchParams.has("state") ||
       url.searchParams.has("error");
     if (isOAuthCallback) {
-      event.respondWith(fetch(request));
+      event.respondWith(fetch(request, { cache: "no-store" }));
       return;
     }
 
