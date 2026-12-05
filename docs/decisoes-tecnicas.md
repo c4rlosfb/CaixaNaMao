@@ -601,3 +601,50 @@ Adotar uma arquitetura de deploy enxuta e 100% compatível com o AWS Academy San
 - **Servir o PWA apenas por IP HTTP puro (`http://<EC2_IP>`):** rejeitado porque a especificação W3C de Service Workers proíbe registro em origens não seguras fora de `localhost`, o que inviabilizaria a demonstração do modo Offline-First na nuvem.
 - **Kubernetes (EKS / K3s) na `t3.micro`:** o control plane/kubelet sozinho consumiria quase toda a memória de 1 GB da instância; Docker Compose com `docker-compose.homolog.yml` atende com overhead mínimo.
 
+---
+
+## ADR-011: OAuth 2.0 (Authorization Code + PKCE) e Trilha de Auditoria Append-Only
+
+**Status:** Aceito
+
+**Sprint:** 5 — issues #62, #63 e #64
+
+### Contexto
+
+O caixa é operado por pessoas diferentes em uma mesma barraca (modelo multi-tenant da ADR-008), mas o login local compartilhado não preserva a autoria individual das ações. A disciplina exige autenticação OAuth 2.0 e rastreabilidade de quem executou cada operação. Ao mesmo tempo, a stack precisa continuar cabendo na `t3.micro` (1 GB RAM + 2 GB Swap), sem subir Keycloak ou outro Identity Provider local.
+
+### Decisão
+
+1. **OAuth 2.0 Authorization Code + PKCE (S256), com provedor externo:**
+   - O PWA gera `code_verifier`/`code_challenge` com a Web Crypto API e chama `GET /auth/oauth/{provider}/login?code_challenge=...&code_challenge_method=S256&redirect_uri=...`.
+   - O `servico-autenticacao` gera o `state` (256 bits), persiste `state + code_challenge + redirect_uri + expira_em` na tabela `oauth_states` (TTL de 10 min) e devolve `authorization_url`.
+   - No callback, o servidor consome o `state` uma única vez, valida `S256(code_verifier) == code_challenge`, troca o `code` pelo token do provedor **no backend** e consulta o perfil. O `client_secret` nunca chega ao navegador.
+   - Google e GitHub são suportados por configuração (`OAUTH_GOOGLE_*` / `OAUTH_GITHUB_*`); o vínculo padrão é `OAUTH_DEFAULT_BARRACA_ID`, e e-mails em `OAUTH_ADMIN_EMAILS` recebem `role=ADMIN`.
+
+2. **JWT local enriquecido, sem chamada ao provedor no caminho crítico:**
+   - O `servico-autenticacao` emite HS256 com `sub`, `role`, `barraca_id`, `email`, `nome`, `oauth_provider`, `auth_method`, `iat`, `exp` e `jti`.
+   - O `servico-pedidos` continua validando a assinatura localmente (ADR-001/ADR-008); nenhuma venda ou sincronização offline depende de uma chamada ao Google/GitHub.
+
+3. **Trilha de auditoria append-only (`audit_logs`):**
+   - Cada evento registra ator (`usuario_id`, `actor_email`, `actor_nome`, `oauth_provider`, `role`), contexto (`barraca_id`, `terminal_id`, `servico_origem`), ação (`acao`), recurso (`recurso_tipo`, `recurso_id`), `correlation_id`/`request_id`, IP, `sucesso` e `detalhes` sanitizados.
+   - O `servico-autenticacao` registra login local/OAuth, falhas, refresh e operações administrativas. Os serviços de pedidos e estoque enviam eventos ao endpoint interno `POST /audit/events` com `INTERNAL_AUDIT_TOKEN` (constant-time), e o PWA consulta `GET /audit/acoes`.
+   - `GET /audit/acoes` aplica RBAC no servidor: `ADMIN` vê tudo; `BARRACA` vê somente o próprio `barraca_id` (a query tenta filtrar outra barraca e é ignorada).
+   - A tabela não tem rotas de update/delete; a ORM bloqueia mutações e a migration instala um trigger PostgreSQL que rejeita `UPDATE`/`DELETE` (append-only de fato).
+
+4. **Resiliência e orçamento de memória:**
+   - A auditoria é best-effort para os serviços de negócio (#63): falha de auditoria não pode derrubar uma venda. O cliente usa timeout curto e loga `WARNING` sanitizado.
+   - O fluxo usa `httpx` dentro do processo existente, sem container adicional; o consumo adicional é compatível com a `t3.micro`.
+
+### Consequências
+
+- **Positivas:** autoria individual verificável, JWT retrocompatível com o `servico-pedidos`, CSRF/PKCE validados no servidor, trilha imutável e consultável pelo PWA, sem Identity Provider pesado.
+- **Negativas:** o primeiro login exige configuração da Redirect URI no console do provedor; contas locais de demonstração continuam existindo como fallback e devem ser tratadas como `oauth_provider=local`.
+- **Operação:** `OAUTH_*` e `INTERNAL_AUDIT_TOKEN` são segredos de ambiente; `OAUTH_REDIRECT_URI`/allowlist precisam coincidir com a origem HTTPS do PWA.
+
+### Alternativas Rejeitadas
+
+- **Keycloak/Auth0 self-hosted na EC2:** consumo de memória incompatível com a `t3.micro` e complexidade operacional desnecessária para o escopo.
+- **OAuth implícito ou sem PKCE:** o Authorization Code com PKCE é o fluxo recomendado para SPA/PWA; o implicit flow expõe tokens no fragmento da URL.
+- **Guardar o `state` apenas em memória do processo:** inviabiliza múltiplos workers/restart e permite replay/CSRF; por isso o state é persistido no PostgreSQL com TTL e consumo one-time.
+- **Auditoria síncrona no caminho de venda:** acoplaria a disponibilidade do caixa à do coletor de auditoria; a emissão é best-effort e o dado de negócio permanece no banco do serviço.
+

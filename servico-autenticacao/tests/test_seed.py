@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.models.entities import Barraca, Usuario
-from app.seed import BARRACAS_SEED, executar_seed
+from app.seed import BARRACA_IDS_SEED, BARRACAS_SEED, executar_seed
 
 
 async def test_seed_cria_admin_e_duas_barracas(session_factory, monkeypatch) -> None:
@@ -35,6 +35,46 @@ async def test_seed_cria_admin_e_duas_barracas(session_factory, monkeypatch) -> 
             barraca = await sessao.get(Barraca, usuario.barraca_id)
             assert barraca.nome == nome
             assert barraca.ativa is True
+            assert barraca.id == BARRACA_IDS_SEED[login]
+
+
+async def test_seed_realinha_barraca_antiga_para_uuid_canonico(session_factory) -> None:
+    """Bancos criados antes da Sprint 5 têm UUID aleatório; o seed reconcilia."""
+    import uuid
+
+    from app.security import hash_senha
+
+    antigo_id = uuid.uuid4()
+    senha_hash_antigo = hash_senha("senha-legada")
+    async with session_factory() as sessao:
+        barraca = Barraca(id=antigo_id, nome="Barraca 01 - Carlos & Edu", ativa=True)
+        sessao.add(barraca)
+        await sessao.flush()
+        sessao.add(
+            Usuario(
+                nome="Barraca 01 - Carlos & Edu",
+                login="barraca01",
+                senha_hash=senha_hash_antigo,
+                role="BARRACA",
+                barraca_id=antigo_id,
+                oauth_provider="local",
+                ativo=True,
+            )
+        )
+        await sessao.commit()
+
+    async with session_factory() as sessao:
+        await executar_seed(sessao)
+
+    async with session_factory() as sessao:
+        usuario = (
+            await sessao.execute(select(Usuario).where(Usuario.login == "barraca01"))
+        ).scalar_one()
+        assert usuario.barraca_id == BARRACA_IDS_SEED["barraca01"]
+        assert usuario.senha_hash == senha_hash_antigo
+        assert await sessao.get(Barraca, antigo_id) is None
+        total = await sessao.scalar(select(func.count()).select_from(Barraca))
+        assert total == 2
 
 
 async def test_seed_e_idempotente_e_nao_troca_senha_existente(session_factory) -> None:

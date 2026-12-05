@@ -5,10 +5,11 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auditoria import registrar_auditoria
 from app.deps import get_admin, get_sessao
 from app.models.entities import Barraca, RefreshToken, Usuario
 from app.schemas import (
@@ -27,6 +28,7 @@ router = APIRouter(
 )
 
 SessaoDep = Annotated[AsyncSession, Depends(get_sessao)]
+AdminDep = Annotated[Usuario, Depends(get_admin)]
 
 
 def _resposta(barraca: Barraca, usuario: Usuario | None) -> BarracaResponse:
@@ -80,7 +82,12 @@ async def _credencial_da_barraca(sessao: AsyncSession, barraca_id: uuid.UUID) ->
     status_code=status.HTTP_201_CREATED,
     summary="Cria barraca + credencial compartilhada",
 )
-async def criar_barraca(dados: BarracaCreate, sessao: SessaoDep) -> BarracaResponse:
+async def criar_barraca(
+    dados: BarracaCreate,
+    sessao: SessaoDep,
+    admin: AdminDep,
+    request: Request,
+) -> BarracaResponse:
     """Cria o tenant e o login compartilhado da barraca (somente ADMIN)."""
     existente = (
         await sessao.execute(select(Usuario).where(Usuario.login == dados.login))
@@ -105,6 +112,17 @@ async def criar_barraca(dados: BarracaCreate, sessao: SessaoDep) -> BarracaRespo
     )
     sessao.add(usuario)
     await sessao.flush()
+
+    await registrar_auditoria(
+        sessao,
+        acao="BARRACA_CRIADA",
+        usuario=admin,
+        barraca_id=barraca.id,
+        recurso_tipo="barraca",
+        recurso_id=str(barraca.id),
+        detalhes={"nome": barraca.nome, "login": usuario.login},
+        request=request,
+    )
 
     return _resposta(barraca, usuario)
 
@@ -143,6 +161,8 @@ async def alterar_status(
     barraca_id: uuid.UUID,
     dados: BarracaStatusUpdate,
     sessao: SessaoDep,
+    admin: AdminDep,
+    request: Request,
 ) -> BarracaResponse:
     """Ativa ou desativa o acesso; ao desativar, revoga os refresh tokens."""
     barraca = await _barraca_ou_404(sessao, barraca_id)
@@ -153,6 +173,16 @@ async def alterar_status(
         await _revogar_refresh_tokens(sessao, usuario.id)
 
     await sessao.flush()
+    await registrar_auditoria(
+        sessao,
+        acao="BARRACA_STATUS_ALTERADO",
+        usuario=admin,
+        barraca_id=barraca.id,
+        recurso_tipo="barraca",
+        recurso_id=str(barraca.id),
+        detalhes={"ativa": dados.ativa, "login": usuario.login},
+        request=request,
+    )
     return _resposta(barraca, usuario)
 
 
@@ -165,6 +195,8 @@ async def resetar_senha(
     barraca_id: uuid.UUID,
     dados: ResetSenhaRequest,
     sessao: SessaoDep,
+    admin: AdminDep,
+    request: Request,
 ) -> MensagemResponse:
     """Troca o hash da credencial e revoga os refresh tokens existentes."""
     barraca = await _barraca_ou_404(sessao, barraca_id)
@@ -173,5 +205,15 @@ async def resetar_senha(
     usuario.senha_hash = hash_senha(dados.senha_nova)
     await _revogar_refresh_tokens(sessao, usuario.id)
     await sessao.flush()
+    await registrar_auditoria(
+        sessao,
+        acao="BARRACA_SENHA_RESETADA",
+        usuario=admin,
+        barraca_id=barraca.id,
+        recurso_tipo="barraca",
+        recurso_id=str(barraca.id),
+        detalhes={"login": usuario.login},
+        request=request,
+    )
 
     return MensagemResponse(mensagem=f"Senha da credencial da {barraca.nome} redefinida")
