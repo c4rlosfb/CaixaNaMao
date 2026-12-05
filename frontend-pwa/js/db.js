@@ -285,13 +285,23 @@ export async function atualizarStatusVendasSync(resultados, correlationId) {
   }
 }
 
-export async function limparVendasSincronizadas() {
+export async function limparVendasSincronizadas(barracaId = null) {
   const db = await abrirBanco();
   try {
     const tx = db.transaction("fila_vendas_offline", "readwrite");
     const store = tx.objectStore("fila_vendas_offline");
     const todas = await reqPromise(store.getAll());
     for (const venda of todas) {
+      // Filtra por barraca_id ativo, permitindo limpar tambem registros legados sem barraca_id
+      if (
+        barracaId !== null &&
+        barracaId !== undefined &&
+        venda.barraca_id !== null &&
+        venda.barraca_id !== undefined &&
+        String(venda.barraca_id) !== String(barracaId)
+      ) {
+        continue;
+      }
       if (venda.status === "SINCRONIZADO" || venda.status === "SINCRONIZADO_ANTERIORMENTE") {
         store.delete(venda.pedido_id);
       }

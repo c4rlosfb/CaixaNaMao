@@ -135,6 +135,7 @@ INTEGRATION_REQUEST_PARAMS='{"overwrite:path":"$request.path"}'
 ROTAS_AUTH=(
     "ANY /auth"
     "ANY /auth/{proxy+}"
+    "GET /audit/acoes"
 )
 
 ROTAS_PEDIDOS=(
@@ -162,7 +163,7 @@ if [ "$DRY_RUN" = "true" ]; then
         echo "Comando       : aws apigatewayv2 delete-api --region ${REGION} --api-id <API_ID>"
     else
         echo "Req Params    : ${INTEGRATION_REQUEST_PARAMS}"
-        echo "Comandos      : create-api / update-api + 2 integrations (HTTP_PROXY 1.0, overwrite:path) + 9 routes + stage \$default"
+        echo "Comandos      : create-api / update-api + 2 integrations (HTTP_PROXY 1.0, overwrite:path) + 10 routes + stage \$default"
     fi
     echo "=================================================================================="
     exit 0

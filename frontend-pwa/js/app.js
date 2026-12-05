@@ -1,4 +1,4 @@
-/* Controlador principal do CaixaNaMao PWA (Issue #53) */
+/* Controlador principal do CaixaNaMao PWA (Issue #53 / Issue #64) */
 
 import { api, configurarClienteApi, isOffline } from "./api.js";
 import {
@@ -18,10 +18,20 @@ import {
   setApiBaseUrl,
   setSessaoValor,
 } from "./db.js";
+import {
+  decodificarClaimsJwt,
+  formatarProvedorOAuth,
+  gerarCodeChallengeS256,
+  gerarCodeVerifier,
+  lerEstadoPkce,
+  limparEstadoPkce,
+  obterRedirectUriAtual,
+  salvarEstadoPkce,
+} from "./oauth.js";
 
 const state = {
   terminalId: "",
-  auth: null, // { access_token, refresh_token, role, barraca_id, nome_barraca, login }
+  auth: null, // { access_token, refresh_token, role, barraca_id, nome_barraca, login, actor_nome, actor_email, oauth_provider, auth_method }
   modoOfflineForcado: false,
   modoDemoLocal: false,
   catalogo: [],
@@ -29,6 +39,8 @@ const state = {
   filaVendas: [],
   adminBarracas: [],
   adminCotas: [],
+  auditoriaPdv: [],
+  auditoriaAdmin: [],
   sincronizando: false,
 };
 
@@ -80,6 +92,10 @@ function atualizarBarraStatus() {
 
   btnOffline.textContent = state.modoOfflineForcado ? "Desativar Offline Forçado" : "Forçar Modo Offline";
   if (avisoPdv) avisoPdv.classList.toggle("hidden", !offline);
+  const avisoAuditPdv = $("aviso-offline-audit-pdv");
+  const avisoAuditAdmin = $("aviso-offline-audit-admin");
+  if (avisoAuditPdv) avisoAuditPdv.classList.toggle("hidden", !offline);
+  if (avisoAuditAdmin) avisoAuditAdmin.classList.toggle("hidden", !offline);
 
   const pendentes = state.filaVendas.filter((v) => v.status === "PENDENTE_SYNC" || v.status === "ERRO").length;
   $("badge-fila-sync").textContent = `Fila de Sync: ${pendentes} venda(s) pendente(s)`;
@@ -119,10 +135,21 @@ function renderizarTelas() {
 
   btnSair.classList.remove("hidden");
   badgeUser.classList.remove("hidden");
-  badgeUser.textContent =
-    state.auth.role === "ADMIN"
-      ? "👑 ADMIN"
-      : `🏪 ${state.auth.nome_barraca || state.auth.login || "Barraca"}`;
+  if (state.auth.auth_method === "oauth2") {
+    const provedor = formatarProvedorOAuth(state.auth.oauth_provider);
+    const ator = state.auth.actor_nome || state.auth.actor_email || state.auth.login || "Operador";
+    const prefixo = state.auth.role === "ADMIN" ? "👑 ADMIN" : `🏪 ${state.auth.nome_barraca || "Barraca"}`;
+    badgeUser.className = "badge badge-oauth";
+    badgeUser.textContent = `🔐 ${ator} • OAuth: ${provedor} (${prefixo})`;
+    badgeUser.title = `${state.auth.actor_email || ator} | Método: OAuth 2.0 (${provedor}) | Perfil: ${state.auth.role}`;
+  } else {
+    badgeUser.className = "badge";
+    badgeUser.textContent =
+      state.auth.role === "ADMIN"
+        ? "👑 ADMIN"
+        : `🏪 ${state.auth.nome_barraca || state.auth.login || "Barraca"}`;
+    badgeUser.title = `Perfil: ${state.auth.role} | Login local`;
+  }
 
   if (state.auth.role === "ADMIN") {
     telaAdmin.classList.remove("hidden");
@@ -372,7 +399,18 @@ async function sincronizarFilaAgora({ silencioso = false } = {}) {
     state.filaVendas = await listarFilaVendas(state.auth.barraca_id);
     renderizarCatalogo();
     renderizarFilaSync();
-    toast(`Lote sincronizado (${resultados.length} venda(s)) — Correlation-ID: ${resp.correlationId}`, "success");
+    const okCount = resultados.filter(
+      (r) => r.status === "SINCRONIZADO" || r.status === "SINCRONIZADO_ANTERIORMENTE"
+    ).length;
+    const errCount = resultados.length - okCount;
+    if (errCount > 0) {
+      toast(
+        `Sync concluído com avisos: ${okCount} sincronizada(s), ${errCount} com erro — Correlation-ID: ${resp.correlationId}`,
+        "warning"
+      );
+    } else {
+      toast(`Lote sincronizado (${okCount} venda(s)) — Correlation-ID: ${resp.correlationId}`, "success");
+    }
   } catch (err) {
     toast(`Falha na sincronização: ${err.message || "Erro desconhecido"}`, "error");
   } finally {
@@ -615,6 +653,10 @@ function bindEventos() {
         barraca_id: data.barraca_id || null,
         nome_barraca: nomeBarraca || (data.role === "ADMIN" ? "Login Mestre (ADMIN)" : login),
         login,
+        actor_nome: data.actor_nome || nomeBarraca || login,
+        actor_email: data.actor_email || null,
+        oauth_provider: data.oauth_provider || null,
+        auth_method: data.auth_method || "password",
       };
       await setSessaoValor("auth", state.auth);
 
@@ -634,10 +676,17 @@ function bindEventos() {
 
   $("btn-sair").addEventListener("click", async () => {
     await limparSessaoAuth();
+    limparEstadoPkce();
     state.auth = null;
     state.catalogo = [];
     state.filaVendas = [];
+    state.auditoriaPdv = [];
+    state.auditoriaAdmin = [];
     state.carrinho.clear();
+    const tbPdv = $("tabela-audit-pdv");
+    const tbAdmin = $("tabela-audit-admin");
+    if (tbPdv) tbPdv.innerHTML = "";
+    if (tbAdmin) tbAdmin.innerHTML = "";
     configurarClienteApi({ token: null });
     renderizarTelas();
   });
@@ -698,11 +747,34 @@ function bindEventos() {
   $("btn-confirmar-venda").addEventListener("click", confirmarVendaLocal);
   $("btn-sincronizar-agora").addEventListener("click", () => sincronizarFilaAgora({ silencioso: false }));
   $("btn-limpar-sincronizadas").addEventListener("click", async () => {
-    await limparVendasSincronizadas();
+    await limparVendasSincronizadas(state.auth?.barraca_id);
     state.filaVendas = state.auth?.barraca_id ? await listarFilaVendas(state.auth.barraca_id) : [];
     renderizarFilaSync();
     atualizarBarraStatus();
   });
+
+  // OAuth 2.0 (PKCE) — botoes Google e GitHub (Issue #64)
+  $("btn-oauth-google").addEventListener("click", () => iniciarLoginOAuth("google"));
+  $("btn-oauth-github").addEventListener("click", () => iniciarLoginOAuth("github"));
+
+  // PDV Tabs (Operacao vs Auditoria da Barraca)
+  $("tab-pdv-operacao").addEventListener("click", () => {
+    $("tab-pdv-operacao").classList.add("active");
+    $("tab-pdv-auditoria").classList.remove("active");
+    $("pdv-pane-operacao").classList.remove("hidden");
+    $("pdv-pane-auditoria").classList.add("hidden");
+  });
+
+  $("tab-pdv-auditoria").addEventListener("click", () => {
+    $("tab-pdv-auditoria").classList.add("active");
+    $("tab-pdv-operacao").classList.remove("active");
+    $("pdv-pane-auditoria").classList.remove("hidden");
+    $("pdv-pane-operacao").classList.add("hidden");
+    carregarAuditoria("pdv");
+  });
+
+  $("btn-audit-pdv-atualizar").addEventListener("click", () => carregarAuditoria("pdv"));
+  $("btn-audit-pdv-filtrar").addEventListener("click", () => carregarAuditoria("pdv"));
 
   $("btn-abrir-modal-cota").addEventListener("click", abrirModalPuxarCota);
   $("btn-fechar-modal-cota").addEventListener("click", fecharModalCota);
@@ -710,21 +782,30 @@ function bindEventos() {
   $("btn-confirmar-alocar-cota").addEventListener("click", confirmarAlocarCota);
   $("btn-devolver-cota").addEventListener("click", devolverCotaRestante);
 
-  // ADMIN Tabs
-  $("tab-admin-barracas").addEventListener("click", () => {
-    $("tab-admin-barracas").classList.add("active");
-    $("tab-admin-escrow").classList.remove("active");
-    $("admin-pane-barracas").classList.remove("hidden");
-    $("admin-pane-escrow").classList.add("hidden");
-  });
+  // ADMIN Tabs (Barracas, Escrow Recovery, Auditoria Global)
+  const alternarAbaAdmin = (aba) => {
+    $("tab-admin-barracas").classList.toggle("active", aba === "barracas");
+    $("tab-admin-escrow").classList.toggle("active", aba === "escrow");
+    $("tab-admin-auditoria").classList.toggle("active", aba === "auditoria");
+    $("admin-pane-barracas").classList.toggle("hidden", aba !== "barracas");
+    $("admin-pane-escrow").classList.toggle("hidden", aba !== "escrow");
+    $("admin-pane-auditoria").classList.toggle("hidden", aba !== "auditoria");
+  };
+
+  $("tab-admin-barracas").addEventListener("click", () => alternarAbaAdmin("barracas"));
 
   $("tab-admin-escrow").addEventListener("click", () => {
-    $("tab-admin-escrow").classList.add("active");
-    $("tab-admin-barracas").classList.remove("active");
-    $("admin-pane-escrow").classList.remove("hidden");
-    $("admin-pane-barracas").classList.add("hidden");
+    alternarAbaAdmin("escrow");
     carregarCotasBarracaAdmin();
   });
+
+  $("tab-admin-auditoria").addEventListener("click", () => {
+    alternarAbaAdmin("auditoria");
+    carregarAuditoria("admin");
+  });
+
+  $("btn-audit-admin-atualizar").addEventListener("click", () => carregarAuditoria("admin"));
+  $("btn-audit-admin-filtrar").addEventListener("click", () => carregarAuditoria("admin"));
 
   $("btn-admin-recarregar-barracas").addEventListener("click", carregarBarracasAdmin);
 
@@ -796,6 +877,242 @@ function bindEventos() {
   });
 }
 
+/* --- OAuth 2.0 (PKCE S256) e Painel de Auditoria (Issue #64) --- */
+async function iniciarLoginOAuth(provider) {
+  if (isOffline()) {
+    toast("O login OAuth 2.0 requer conexão com a internet.", "warning");
+    return;
+  }
+  if (!state.modoDemoLocal) {
+    await setApiBaseUrl($("input-api-url").value);
+  }
+  try {
+    const codeVerifier = gerarCodeVerifier();
+    const codeChallenge = await gerarCodeChallengeS256(codeVerifier);
+    const redirectUri = obterRedirectUriAtual();
+
+    const resp = await api.oauthIniciarLogin(provider, { codeChallenge, redirectUri });
+    const data = resp.data || {};
+    const authUrl = data.authorization_url || data.authorize_url || data.url;
+    if (!authUrl) {
+      throw new Error("Servidor não retornou authorization_url para iniciar o OAuth 2.0.");
+    }
+
+    // Protecao contra open redirect / esquemas inseguros (javascript:, data:, etc.)
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(authUrl, window.location.origin);
+    } catch {
+      throw new Error("URL de autorização OAuth inválida.");
+    }
+    const isLocalHttp =
+      parsedUrl.protocol === "http:" &&
+      (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1");
+    if (parsedUrl.protocol !== "https:" && !isLocalHttp) {
+      throw new Error(`Esquema não permitido na URL de autorização OAuth: ${parsedUrl.protocol}`);
+    }
+
+    if (!data.state || String(data.state).trim() === "") {
+      throw new Error("Servidor não retornou parâmetro anti-CSRF (state) para iniciar o OAuth 2.0.");
+    }
+
+    salvarEstadoPkce({
+      provider,
+      codeVerifier,
+      state: String(data.state),
+      redirectUri,
+    });
+
+    window.location.assign(parsedUrl.toString());
+  } catch (err) {
+    limparEstadoPkce();
+    toast(`Falha ao iniciar OAuth (${formatarProvedorOAuth(provider)}): ${err.message || err}`, "error");
+  }
+}
+
+async function processarCallbackOAuthSePresente() {
+  const params = new URLSearchParams(window.location.search);
+  const oauthErro = params.get("error");
+  const code = params.get("code");
+  const returnedState = params.get("state");
+
+  if (!oauthErro && !code) return false;
+
+  // Limpa os parametros sensiveis da barra de endereco imediatamente
+  window.history.replaceState({}, document.title, window.location.pathname);
+
+  if (oauthErro) {
+    limparEstadoPkce();
+    const desc = params.get("error_description") || oauthErro;
+    toast(`Autenticação OAuth cancelada ou recusada: ${desc}`, "error");
+    return false;
+  }
+
+  const pkce = lerEstadoPkce();
+  limparEstadoPkce();
+
+  if (!pkce || !pkce.codeVerifier || !pkce.provider) {
+    toast("Sessão PKCE expirada ou ausente. Tente entrar com OAuth novamente.", "warning");
+    return false;
+  }
+  if (!pkce.state || !returnedState || pkce.state !== returnedState) {
+    toast("Falha de validação anti-CSRF (state ausente ou divergente no callback OAuth).", "error");
+    return false;
+  }
+
+  try {
+    const resp = await api.oauthCallback(pkce.provider, {
+      code,
+      state: returnedState,
+      codeVerifier: pkce.codeVerifier,
+      redirectUri: pkce.redirectUri || obterRedirectUriAtual(),
+    });
+    const data = resp.data || {};
+    const claims = decodificarClaimsJwt(data.access_token);
+
+    configurarClienteApi({ token: data.access_token, terminalId: state.terminalId });
+
+    const role = data.role || claims.role || "BARRACA";
+    const barracaId = data.barraca_id ?? claims.barraca_id ?? null;
+    let nomeBarraca = data.nome_barraca || data.barraca_nome || "";
+    if (!nomeBarraca && role === "BARRACA") {
+      try {
+        const meResp = await api.getMe();
+        nomeBarraca = meResp.data?.barraca_nome || meResp.data?.nome || "";
+      } catch {
+        nomeBarraca = "";
+      }
+    }
+
+    const actorNome = data.actor_nome || data.nome || claims.nome || claims.name || data.actor_email || claims.email || "";
+    const actorEmail = data.actor_email || data.email || claims.email || "";
+    const oauthProvider = data.oauth_provider || claims.oauth_provider || pkce.provider;
+
+    state.auth = {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || null,
+      role,
+      barraca_id: barracaId,
+      nome_barraca: nomeBarraca || (role === "ADMIN" ? "Login Mestre (ADMIN)" : actorNome || "Barraca"),
+      login: actorEmail || actorNome || role.toLowerCase(),
+      actor_nome: actorNome,
+      actor_email: actorEmail,
+      oauth_provider: oauthProvider,
+      auth_method: "oauth2",
+    };
+
+    await setSessaoValor("auth", state.auth);
+    state.filaVendas = barracaId ? await listarFilaVendas(barracaId) : [];
+
+    toast(
+      `Autenticado via OAuth (${formatarProvedorOAuth(oauthProvider)}): ${actorNome || actorEmail}!`,
+      "success"
+    );
+    return true;
+  } catch (err) {
+    toast(`Falha no callback OAuth 2.0: ${err.message || "Erro desconhecido"}`, "error");
+    return false;
+  }
+}
+
+function renderizarTabelaAuditoria(escopo, itens) {
+  const tbody = $(escopo === "admin" ? "tabela-audit-admin" : "tabela-audit-pdv");
+  if (!tbody) return;
+
+  if (!itens.length) {
+    tbody.innerHTML = `<tr><td colspan="7" style="color:var(--text-dim);">Nenhum evento de auditoria encontrado para os filtros informados.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = itens
+    .map((ev) => {
+      const dataHora = ev.criado_em ? new Date(ev.criado_em).toLocaleString("pt-BR") : "—";
+      const nome = ev.actor_nome || ev.usuario_nome || ev.actor_email || "Sistema";
+      const email = ev.actor_email || ev.usuario_email || "";
+      const provedorBadge =
+        ev.auth_method === "oauth2" || ev.oauth_provider
+          ? `<span class="badge badge-oauth">OAuth: ${esc(formatarProvedorOAuth(ev.oauth_provider))}</span>`
+          : `<span class="badge">Local</span>`;
+      const barracaTxt = ev.barraca_id ? esc(String(ev.barraca_id).slice(0, 8)) + "…" : "Global";
+      const terminalTxt = ev.terminal_id ? ` / TID ${esc(String(ev.terminal_id).slice(0, 8))}` : "";
+      // Contrato Issue #62 usa `sucesso: boolean` (fallback para `status` textual)
+      const statusOk =
+        typeof ev.sucesso === "boolean"
+          ? ev.sucesso
+          : String(ev.status || "").toUpperCase() === "OK";
+      const statusTexto =
+        typeof ev.sucesso === "boolean"
+          ? ev.sucesso
+            ? "OK"
+            : "FALHA"
+          : String(ev.status || "FALHA");
+      const statusBadge = statusOk
+        ? `<span class="badge badge-online">OK</span>`
+        : `<span class="badge badge-offline">${esc(statusTexto)}</span>`;
+      const recursoTexto =
+        ev.recurso ||
+        (ev.recurso_tipo
+          ? `${ev.recurso_tipo}${ev.recurso_id ? `:${ev.recurso_id}` : ""}`
+          : ev.servico_origem || "—");
+      const cid = ev.correlation_id
+        ? `<span class="mono" title="${esc(ev.correlation_id)}">${esc(String(ev.correlation_id).slice(0, 13))}…</span>`
+        : "—";
+
+      return `
+        <tr>
+          <td>${esc(dataHora)}</td>
+          <td>
+            <strong>${esc(nome)}</strong>${email && email !== nome ? `<br /><span class="card-subtitle">${esc(email)}</span>` : ""}
+            <div style="margin-top:4px;">${provedorBadge}</div>
+          </td>
+          <td><code>${esc(ev.acao || "—")}</code></td>
+          <td class="mono">${barracaTxt}${terminalTxt}</td>
+          <td>${esc(recursoTexto)}</td>
+          <td>${statusBadge}</td>
+          <td>${cid}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+async function carregarAuditoria(escopo) {
+  if (!state.auth) return;
+  const tbody = $(escopo === "admin" ? "tabela-audit-admin" : "tabela-audit-pdv");
+  if (isOffline()) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color:var(--text-dim);">Dispositivo em Modo Offline — reconecte para consultar a trilha de auditoria.</td></tr>`;
+    }
+    toast("Modo Offline ativo: auditoria requer conexão com o servidor.", "warning");
+    return;
+  }
+
+  const prefixo = escopo === "admin" ? "audit-admin" : "audit-pdv";
+  const filtros = {
+    actor_email: $(`${prefixo}-filtro-email`)?.value || "",
+    acao: $(`${prefixo}-filtro-acao`)?.value || "",
+    correlation_id: $(`${prefixo}-filtro-cid`)?.value || "",
+    limit: 50,
+  };
+
+  try {
+    const resp = await api.listarAuditoria(filtros);
+    const dados = resp.data;
+    const itens = Array.isArray(dados) ? dados : Array.isArray(dados?.itens) ? dados.itens : Array.isArray(dados?.items) ? dados.items : [];
+    if (escopo === "admin") {
+      state.auditoriaAdmin = itens;
+    } else {
+      state.auditoriaPdv = itens;
+    }
+    renderizarTabelaAuditoria(escopo, itens);
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color:var(--text-dim);">Erro ao consultar auditoria: ${esc(err.message || "Falha de rede")}</td></tr>`;
+    }
+    toast(`Erro ao carregar auditoria: ${err.message || "Erro desconhecido"}`, "error");
+  }
+}
+
 async function inicializar() {
   registrarServiceWorker();
   state.terminalId = await obterOuCriarTerminalId();
@@ -816,6 +1133,10 @@ async function inicializar() {
   });
 
   bindEventos();
+
+  // Processa callback OAuth 2.0 (?code=...&state=...) antes de renderizar
+  await processarCallbackOAuthSePresente();
+
   renderizarTelas();
 
   if (state.auth && !isOffline()) {
