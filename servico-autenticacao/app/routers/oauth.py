@@ -37,7 +37,11 @@ async def _consumir_state(
     sessao: AsyncSession, provider: str, state: str
 ) -> OAuthState | None:
     """Valida e consome o state (one-time use) em uma transação própria."""
-    registro = await sessao.get(OAuthState, state)
+    registro = (
+        await sessao.execute(
+            select(OAuthState).where(OAuthState.state == state).with_for_update()
+        )
+    ).scalar_one_or_none()
     if registro is None:
         return None
 
