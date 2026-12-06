@@ -176,8 +176,12 @@ services:
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       SQS_QUEUE_PEDIDOS: ${SQS_QUEUE_PEDIDOS:-caixanamao-pedidos-criados}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8000,http://localhost:8080}"
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
+      PERMITIR_CATALOGO_PUBLICO_DEMO: ${PERMITIR_CATALOGO_PUBLICO_DEMO:-true}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://servico-autenticacao:8001}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
     volumes:
       - ./servico-pedidos/static:/app/static:ro
     depends_on:
@@ -221,6 +225,8 @@ services:
       SQS_QUEUE_ESTOQUE: ${SQS_QUEUE_ESTOQUE:-caixanamao-estoque-atualizado}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://servico-autenticacao:8001}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -260,7 +266,7 @@ services:
       OAUTH_GITHUB_CLIENT_ID: ${OAUTH_GITHUB_CLIENT_ID:-}
       OAUTH_GITHUB_CLIENT_SECRET: ${OAUTH_GITHUB_CLIENT_SECRET:-}
       OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-https://localhost:8443/}
-      OAUTH_ALLOWED_REDIRECT_URIS: ${OAUTH_ALLOWED_REDIRECT_URIS:-https://localhost:8443/,http://localhost:3000/}
+      OAUTH_ALLOWED_REDIRECT_URIS: ${OAUTH_ALLOWED_REDIRECT_URIS:-https://localhost:8443/,http://localhost:8080/,http://localhost:8081/,http://127.0.0.1:8081/,http://localhost:3000/}
       OAUTH_ADMIN_EMAILS: ${OAUTH_ADMIN_EMAILS:-}
       OAUTH_DEFAULT_BARRACA_ID: ${OAUTH_DEFAULT_BARRACA_ID:-aaaaaaaa-1111-1111-1111-111111111111}
       OAUTH_STATE_TTL_SEGUNDOS: ${OAUTH_STATE_TTL_SEGUNDOS:-600}

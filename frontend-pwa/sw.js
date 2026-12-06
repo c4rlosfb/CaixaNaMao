@@ -1,6 +1,6 @@
-/* Service Worker do CaixaNaMao PWA (Issue #53 / ADR-009 / ADR-010) */
+/* Service Worker do CaixaNaMao PWA (Issue #53 / Issue #64 / ADR-009 / ADR-010) */
 
-const CACHE_NAME = "caixanamao-pwa-v1";
+const CACHE_NAME = "caixanamao-pwa-v2";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -9,6 +9,7 @@ const APP_SHELL = [
   "./icons/icon-192.svg",
   "./icons/icon-512.svg",
   "./js/db.js",
+  "./js/oauth.js",
   "./js/api.js",
   "./js/mock_backend.js",
   "./js/app.js",
@@ -46,6 +47,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
 
   if (request.mode === "navigate") {
+    // Nunca servir cache stale em callbacks OAuth 2.0 (?code=...&state=... ou ?error=...)
+    const isOAuthCallback =
+      url.searchParams.has("code") ||
+      url.searchParams.has("state") ||
+      url.searchParams.has("error");
+    if (isOAuthCallback) {
+      event.respondWith(fetch(request, { cache: "no-store" }));
+      return;
+    }
+
     event.respondWith(
       caches.match("./index.html").then((cached) => {
         if (cached) return cached;
@@ -58,6 +69,7 @@ self.addEventListener("fetch", (event) => {
   const mesmoOrigem = url.origin === self.location.origin;
   const isApiPath =
     url.pathname.startsWith("/auth") ||
+    url.pathname.startsWith("/audit") ||
     url.pathname.startsWith("/pedidos") ||
     url.pathname.startsWith("/produtos") ||
     url.pathname.startsWith("/estoque") ||

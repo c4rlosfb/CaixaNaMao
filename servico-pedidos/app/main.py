@@ -13,8 +13,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
+from app.config import settings
 from app.db import dispose_engine
-from app.routers import pedidos, produtos
+from app.routers import admin, cotas, pedidos, produtos
 from app.telemetry import CorrelationMiddleware, configurar_logging
 
 configurar_logging()
@@ -46,24 +47,36 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+CORS_METHODS = ["GET", "POST", "PATCH", "OPTIONS"]
+CORS_HEADERS = [
+    "Authorization",
+    "Content-Type",
+    "Idempotency-Key",
+    "X-Correlation-ID",
+    "X-Request-ID",
+    "X-Terminal-ID",
+]
+CORS_EXPOSE_HEADERS = ["X-Correlation-ID", "X-Request-ID"]
+
+
+def aplicar_cors(aplicacao: FastAPI, allow_origins: list[str] | None = None) -> None:
+    """Aplica o middleware CORS com a configuração padrão do servico-pedidos."""
+    aplicacao.add_middleware(
+        CORSMiddleware,
+        allow_origins=allow_origins if allow_origins is not None else settings.cors_origins_list,
+        allow_methods=CORS_METHODS,
+        allow_headers=CORS_HEADERS,
+        expose_headers=CORS_EXPOSE_HEADERS,
+    )
+
+
 app.add_middleware(CorrelationMiddleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # restringir em produção
-    allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=[
-        "Authorization",
-        "Content-Type",
-        "Idempotency-Key",
-        "X-Correlation-ID",
-        "X-Request-ID",
-        "X-Terminal-ID",
-    ],
-    expose_headers=["X-Correlation-ID", "X-Request-ID"],
-)
+aplicar_cors(app)
 
 app.include_router(pedidos.router)
 app.include_router(produtos.router)
+app.include_router(cotas.router)
+app.include_router(admin.router)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)

@@ -1,17 +1,17 @@
-"""Serviço de domínio para pedidos.
+"""Serviço de domínio para pedidos (online e sincronização offline em lote).
 
-Orquestra: validação → gRPC (reserva de estoque) → persistência → SQS.
+Orquestra: validação → gRPC (reserva / consumo de cota Escrow) → persistência → SQS.
 Toda a lógica de negócio fica aqui; routers e repositórios são sem estado.
 
 Ordem dos efeitos externos (correção do review do PR #26):
 
-1. reserva de estoque via gRPC (por item);
+1. reserva de estoque ou consumo de cota via gRPC;
 2. persistência do pedido **com commit** — o commit acontece aqui, e não na
    dependência `get_db`, para que o evento não seja publicado antes do pedido
    existir de fato;
 3. só então o evento `PedidoCriado` vai para o SQS.
 
-Se a persistência falhar depois da reserva, o estoque é **compensado**
+Se a persistência falhar depois da reserva online, o estoque é **compensado**
 (`ReleaseReserva` de tudo que foi reservado) e nenhum evento é publicado.
 """
 
@@ -26,14 +26,26 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clients.estoque_client import EstoqueClient, StatusReserva
+from app.clients.estoque_client import (
+    CotaTerminalResult,
+    EstoqueClient,
+    StatusCota,
+    StatusReserva,
+)
 from app.clients.sqs_client import SQSClient
 from app.config import settings
 from app.models.enums import StatusPedido
 from app.models.pedido import Pedido
 from app.repositories.pedido_repository import PedidoRepository
+from app.schemas.cota import (
+    ResultadoVendaSync,
+    SincronizarOfflineRequest,
+    SincronizarOfflineResponse,
+)
 from app.schemas.pedido import PedidoCreate
+from app.services.cota_helpers import cota_result_para_response, raise_for_cota_status
 from app.telemetry import get_correlation_id, get_request_id
+from app.tenancy import BARRACA_PADRAO_ID
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +65,7 @@ def _validar_total(total: Decimal) -> None:
                 f"{total}"
             ),
         )
+
 
 # Publicações de eventos em voo (best-effort). Ficam registradas para não serem
 # coletadas pelo GC no meio do envio e para poderem ser aguardadas por
@@ -111,11 +124,12 @@ class PedidoService:
         vendedor_id: uuid.UUID,
         payload: PedidoCreate,
         idempotency_key: str | None = None,
+        barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
     ) -> Pedido:
-        """Fluxo completo de criação de pedido (arquitetura §3.2).
+        """Fluxo completo de criação de pedido online (arquitetura §3.2).
 
         1. Valida itens (feito nos schemas Pydantic)
-        2. Reserva estoque via gRPC para cada item
+        2. Reserva estoque via gRPC para cada item (com isolamento por `barraca_id`)
         3. Persiste o pedido como CONFIRMADO (commit explícito)
         4. Publica evento PedidoCriado no SQS (best-effort, após o commit)
         """
@@ -125,7 +139,7 @@ class PedidoService:
         if idempotency_key is not None:
             existente = await self._repo.get_by_id(pedido_id)
             if existente is not None:
-                if existente.vendedor_id != vendedor_id:
+                if existente.vendedor_id != vendedor_id or existente.barraca_id != barraca_id:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Idempotency-Key já utilizada por outro vendedor",
@@ -150,10 +164,11 @@ class PedidoService:
                     quantidade=item.quantidade,
                     pedido_id=pedido_id,
                     request_uuid=uuid.uuid4(),
+                    barraca_id=barraca_id,
                 )
 
                 if not result.sucesso:
-                    await self._release_all(reservas_feitas)
+                    await self._release_all(reservas_feitas, barraca_id=barraca_id)
                     _raise_for_reserva_status(result.status, item.item_id)
 
                 reservas_feitas.append((item.item_id, item.quantidade, pedido_id))
@@ -161,7 +176,7 @@ class PedidoService:
         except HTTPException:
             raise
         except Exception as exc:
-            await self._release_all(reservas_feitas)
+            await self._release_all(reservas_feitas, barraca_id=barraca_id)
             logger.error("Erro inesperado ao reservar estoque: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -175,6 +190,7 @@ class PedidoService:
                 itens=payload.itens,
                 total=total,
                 pedido_id=pedido_id,
+                barraca_id=barraca_id,
             )
             await self._db.commit()
         except IntegrityError as exc:
@@ -182,10 +198,14 @@ class PedidoService:
             # pedido primeiro. Devolve o que existe (as reservas são idempotentes).
             await self._db.rollback()
             existente = await self._repo.get_by_id(pedido_id)
-            if existente is not None and existente.vendedor_id == vendedor_id:
+            if (
+                existente is not None
+                and existente.vendedor_id == vendedor_id
+                and existente.barraca_id == barraca_id
+            ):
                 logger.info("Pedido %s criado por requisição concorrente (idempotente)", pedido_id)
                 return existente
-            await self._release_all(reservas_feitas)
+            await self._release_all(reservas_feitas, barraca_id=barraca_id)
             logger.error("Falha de integridade ao persistir o pedido %s: %s", pedido_id, exc)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -194,7 +214,7 @@ class PedidoService:
         except SQLAlchemyError as exc:
             # Sem pedido no banco não pode haver estoque preso: compensa.
             await self._db.rollback()
-            await self._release_all(reservas_feitas)
+            await self._release_all(reservas_feitas, barraca_id=barraca_id)
             logger.exception("Falha ao persistir o pedido %s — estoque compensado", pedido_id)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -221,11 +241,224 @@ class PedidoService:
             request_id=get_request_id(),
         )
 
-        logger.info("Pedido criado com sucesso: id=%s vendedor=%s", pedido.id, vendedor_id)
+        logger.info(
+            "Pedido criado com sucesso: id=%s vendedor=%s barraca=%s",
+            pedido.id,
+            vendedor_id,
+            barraca_id,
+        )
         return pedido
 
-    async def buscar_pedido(self, pedido_id: uuid.UUID, vendedor_id: uuid.UUID) -> Pedido:
-        """Pedido do vendedor autenticado (404 se não existe, 403 se é de outro).
+    async def sincronizar_offline(
+        self,
+        vendedor_id: uuid.UUID,
+        barraca_id: uuid.UUID,
+        payload: SincronizarOfflineRequest,
+    ) -> SincronizarOfflineResponse:
+        """Sincroniza em lote vendas feitas offline contra a cota Escrow do terminal.
+
+        Idempotência garantida em duas camadas (ADR-009):
+        - `pedidos_db`: deduplica pelo `pedido_id` UUIDv4 gerado no PWA;
+        - `servico-estoque`: `ConfirmarConsumoCota` deduplica pelo mesmo `pedido_id`.
+
+        Falhas por venda (`COTA_INSUFICIENTE`, erro de validação) são isoladas no
+        resultado daquela venda; indisponibilidade de transporte (`INDISPONIVEL`)
+        interrompe o lote com HTTP 503 + `Retry-After` para retry posterior do PWA.
+        """
+        resultados: list[ResultadoVendaSync] = []
+        ultimas_cotas: list[CotaTerminalResult] | None = None
+
+        for venda in payload.vendas:
+            # 1. Idempotência local: venda já registrada em pedidos_db
+            existente = await self._repo.get_by_id(venda.pedido_id)
+            if existente is not None:
+                if existente.barraca_id != barraca_id:
+                    resultados.append(
+                        ResultadoVendaSync(
+                            pedido_id=venda.pedido_id,
+                            status="ERRO",
+                            mensagem="Pedido já registrado em outra barraca",
+                        )
+                    )
+                    continue
+                resultados.append(
+                    ResultadoVendaSync(
+                        pedido_id=venda.pedido_id,
+                        status="SINCRONIZADO_ANTERIORMENTE",
+                        mensagem="Venda já sincronizada anteriormente",
+                    )
+                )
+                continue
+
+            total = sum(
+                (Decimal(str(i.preco_unitario)) * i.quantidade for i in venda.itens),
+                Decimal(0),
+            )
+            if total > TOTAL_MAXIMO:
+                resultados.append(
+                    ResultadoVendaSync(
+                        pedido_id=venda.pedido_id,
+                        status="ERRO",
+                        mensagem=(
+                            "Total do pedido excede o limite suportado pela coluna "
+                            f"NUMERIC(12,2): {total}"
+                        ),
+                    )
+                )
+                continue
+
+            # 2. Abate a venda da cota Escrow do terminal no servico-estoque
+            consumo = await self._estoque.confirmar_consumo_cota(
+                barraca_id=barraca_id,
+                terminal_id=payload.terminal_id,
+                itens=[(i.item_id, i.quantidade) for i in venda.itens],
+                pedido_id=venda.pedido_id,
+                request_uuid=uuid.uuid4(),
+            )
+
+            if consumo.status == StatusCota.INDISPONIVEL:
+                raise_for_cota_status(consumo.status, consumo.mensagem)
+
+            if consumo.status == StatusCota.COTA_INSUFICIENTE:
+                resultados.append(
+                    ResultadoVendaSync(
+                        pedido_id=venda.pedido_id,
+                        status="ERRO_COTA_INSUFICIENTE",
+                        mensagem=consumo.mensagem or "Cota do terminal insuficiente para esta venda",
+                    )
+                )
+                continue
+
+            if not consumo.sucesso:
+                resultados.append(
+                    ResultadoVendaSync(
+                        pedido_id=venda.pedido_id,
+                        status="ERRO",
+                        mensagem=consumo.mensagem or "Erro ao confirmar consumo da cota",
+                    )
+                )
+                continue
+
+            ultimas_cotas = consumo.cotas
+
+            # 3. Persiste o pedido com o UUID original e timestamp offline
+            try:
+                pedido = await self._repo.create(
+                    vendedor_id=vendedor_id,
+                    itens=venda.itens,
+                    total=total,
+                    pedido_id=venda.pedido_id,
+                    barraca_id=barraca_id,
+                    terminal_id=payload.terminal_id,
+                    criado_em=venda.criado_em_offline,
+                )
+                await self._db.commit()
+            except IntegrityError:
+                await self._db.rollback()
+                existente = await self._repo.get_by_id(venda.pedido_id)
+                if existente is not None and existente.barraca_id == barraca_id:
+                    resultados.append(
+                        ResultadoVendaSync(
+                            pedido_id=venda.pedido_id,
+                            status="SINCRONIZADO_ANTERIORMENTE",
+                            mensagem="Venda já sincronizada por requisição concorrente",
+                        )
+                    )
+                else:
+                    resultados.append(
+                        ResultadoVendaSync(
+                            pedido_id=venda.pedido_id,
+                            status="ERRO",
+                            mensagem="Conflito de integridade ao persistir venda offline",
+                        )
+                    )
+                continue
+            except SQLAlchemyError:
+                await self._db.rollback()
+                logger.exception(
+                    "RECONCILIACAO NECESSARIA: cota Escrow já debitada no servico-estoque "
+                    "para pedido=%s (barraca=%s, terminal=%s), mas o commit em pedidos_db "
+                    "falhou; o reenvio do PWA recuperará via idempotência (ja_processado)",
+                    venda.pedido_id,
+                    barraca_id,
+                    payload.terminal_id,
+                )
+                resultados.append(
+                    ResultadoVendaSync(
+                        pedido_id=venda.pedido_id,
+                        status="ERRO",
+                        mensagem="Falha temporária ao persistir venda",
+                    )
+                )
+                continue
+
+            # 4. Publica evento PedidoCriado (best-effort, pós-commit)
+            _agendar_publicacao(
+                self._sqs.publish_pedido_criado,
+                pedido_id=pedido.id,
+                vendedor_id=vendedor_id,
+                total=str(total),
+                itens=[
+                    {
+                        "item_id": str(i.item_id),
+                        "quantidade": i.quantidade,
+                        "preco_unitario": str(i.preco_unitario),
+                    }
+                    for i in venda.itens
+                ],
+                correlation_id=get_correlation_id(),
+                request_id=get_request_id(),
+            )
+
+            status_final = (
+                "SINCRONIZADO_ANTERIORMENTE" if consumo.ja_processado else "SINCRONIZADO"
+            )
+            resultados.append(
+                ResultadoVendaSync(
+                    pedido_id=venda.pedido_id,
+                    status=status_final,
+                    mensagem=consumo.mensagem or "Venda sincronizada com sucesso",
+                )
+            )
+
+        # 5. Opcionalmente devolve a cota restante do terminal após processar o lote
+        if payload.devolver_cota_restante:
+            devolucao = await self._estoque.devolver_ou_revogar_cota(
+                barraca_id=barraca_id,
+                terminal_id=payload.terminal_id,
+                itens=[],
+                motivo="DEVOLUCAO_VOLUNTARIA",
+                request_uuid=uuid.uuid4(),
+            )
+            if devolucao.status == StatusCota.INDISPONIVEL:
+                raise_for_cota_status(devolucao.status, devolucao.mensagem)
+            if devolucao.sucesso:
+                ultimas_cotas = devolucao.cotas
+            elif devolucao.status == StatusCota.COTA_NAO_ENCONTRADA:
+                ultimas_cotas = []
+
+        # Se nenhuma chamada trouxe snapshot atualizado das cotas (ex.: lote 100% repetido),
+        # consulta o saldo atual do terminal para o PWA reconciliar seu estado local.
+        if ultimas_cotas is None:
+            listagem = await self._estoque.listar_cotas_barraca(
+                barraca_id=barraca_id,
+                terminal_id=payload.terminal_id,
+            )
+            ultimas_cotas = listagem.cotas if listagem.sucesso else []
+
+        return SincronizarOfflineResponse(
+            resultados=resultados,
+            cotas=[cota_result_para_response(c) for c in ultimas_cotas],
+        )
+
+    async def buscar_pedido(
+        self,
+        pedido_id: uuid.UUID,
+        vendedor_id: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+        is_admin: bool = False,
+    ) -> Pedido:
+        """Pedido do vendedor/barraca autenticado (404 se não existe, 403 se é de outro).
 
         As regras de acesso ficam no serviço, não no router: o contrato da camada
         diz que "toda a lógica de negócio fica aqui".
@@ -235,22 +468,34 @@ class PedidoService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Pedido não encontrado"
             )
-        if pedido.vendedor_id != vendedor_id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+        if not is_admin:
+            if pedido.vendedor_id != vendedor_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+            if barraca_id is not None and pedido.barraca_id != barraca_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
         return pedido
 
     async def listar_pedidos(
-        self, vendedor_id: uuid.UUID, limit: int = 20, offset: int = 0
+        self,
+        vendedor_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+        barraca_id: uuid.UUID | None = None,
     ) -> tuple[int, list[Pedido]]:
-        """Lista paginada dos pedidos do vendedor autenticado (o filtro vem do JWT)."""
+        """Lista paginada dos pedidos do vendedor/barraca autenticado (o filtro vem do JWT)."""
         return await self._repo.list_by_vendedor(
-            vendedor_id=vendedor_id, limit=limit, offset=offset
+            vendedor_id=vendedor_id,
+            limit=limit,
+            offset=offset,
+            barraca_id=barraca_id,
         )
 
     async def cancelar_pedido(
         self,
         pedido_id: uuid.UUID,
         vendedor_id: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+        is_admin: bool = False,
     ) -> Pedido:
         """Cancela um pedido e libera o estoque reservado via gRPC."""
         pedido = await self._repo.get_by_id(pedido_id)
@@ -258,18 +503,32 @@ class PedidoService:
         if pedido is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pedido não encontrado")
 
-        if pedido.vendedor_id != vendedor_id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+        if not is_admin:
+            if pedido.vendedor_id != vendedor_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
+            if barraca_id is not None and pedido.barraca_id != barraca_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sem permissão")
 
         if pedido.status == StatusPedido.CANCELADO:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Pedido já cancelado")
 
-        # Libera estoque para cada item
+        if pedido.terminal_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Vendas sincronizadas offline já tiveram a cota Escrow consumida "
+                    "definitivamente e não suportam cancelamento via ReleaseReserva; "
+                    "utilize a devolução de cota para saldo não vendido ou estorno manual"
+                ),
+            )
+
+        # Libera estoque para cada item no tenant do pedido
         for item in pedido.itens:
             result = await self._estoque.release_reserva(
                 item_id=item.item_id,
                 quantidade=item.quantidade,
                 pedido_id=pedido_id,
+                barraca_id=pedido.barraca_id,
             )
             if not result.sucesso:
                 logger.warning(
@@ -285,7 +544,9 @@ class PedidoService:
         return pedido
 
     async def _release_all(
-        self, reservas: list[tuple[uuid.UUID, int, uuid.UUID]]
+        self,
+        reservas: list[tuple[uuid.UUID, int, uuid.UUID]],
+        barraca_id: uuid.UUID | None = None,
     ) -> None:
         """Compensação: libera todas as reservas já feitas para um pedido que falhou.
 
@@ -297,7 +558,10 @@ class PedidoService:
         for item_id, quantidade, pedido_id in reservas:
             try:
                 resultado = await self._estoque.release_reserva(
-                    item_id=item_id, quantidade=quantidade, pedido_id=pedido_id
+                    item_id=item_id,
+                    quantidade=quantidade,
+                    pedido_id=pedido_id,
+                    barraca_id=barraca_id,
                 )
             except Exception:
                 logger.exception(

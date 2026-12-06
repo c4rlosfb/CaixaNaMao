@@ -15,7 +15,7 @@ import grpc
 import pytest
 
 from app.clients.circuit_breaker import CircuitBreaker, EstadoCircuito
-from app.clients.estoque_client import EstoqueClient, StatusReserva
+from app.clients.estoque_client import EstoqueClient, StatusCota, StatusReserva
 
 
 class FakeRpcError(grpc.aio.AioRpcError):
@@ -48,6 +48,10 @@ def stub(cliente: EstoqueClient) -> MagicMock:
     stub_falso.CheckAndReserve = AsyncMock()
     stub_falso.ReleaseReserva = AsyncMock()
     stub_falso.ConsultarItem = AsyncMock()
+    stub_falso.AlocarCotaTerminal = AsyncMock()
+    stub_falso.ConfirmarConsumoCota = AsyncMock()
+    stub_falso.DevolverOuRevogarCota = AsyncMock()
+    stub_falso.ListarCotasBarraca = AsyncMock()
     cliente._available = True
     cliente._stub = stub_falso
     return stub_falso
@@ -212,5 +216,47 @@ async def test_cancelamento_na_sonda_consultar_item_libera_vaga(
     with pytest.raises(asyncio.CancelledError):
         await cliente.consultar_item(uuid.uuid4())
 
+    assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
+    assert cliente.circuito.permite_chamada() is True
+
+
+async def test_escrow_alocar_consumir_devolver_listar_respeitam_circuito_e_cancelamento(
+    cliente: EstoqueClient, stub: MagicMock
+) -> None:
+    """Os 4 RPCs Escrow respeitam circuito aberto e liberam vaga de sonda em CancelledError."""
+    barraca_id = uuid.uuid4()
+    terminal_id = uuid.uuid4()
+    item_id = uuid.uuid4()
+
+    stub.AlocarCotaTerminal.side_effect = FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+    r1 = await cliente.alocar_cota_terminal(barraca_id, terminal_id, [(item_id, 5)], uuid.uuid4())
+    r2 = await cliente.alocar_cota_terminal(barraca_id, terminal_id, [(item_id, 5)], uuid.uuid4())
+    assert r1.status is StatusCota.INDISPONIVEL
+    assert r2.status is StatusCota.INDISPONIVEL
+    assert cliente.circuito.estado is EstadoCircuito.ABERTO
+
+    # Com circuito aberto, nenhum RPC Escrow vai à rede
+    r_consumo = await cliente.confirmar_consumo_cota(
+        barraca_id, terminal_id, [(item_id, 1)], uuid.uuid4(), uuid.uuid4()
+    )
+    r_devolver = await cliente.devolver_ou_revogar_cota(
+        barraca_id, terminal_id, [], "DEVOLUCAO_VOLUNTARIA", uuid.uuid4()
+    )
+    r_listar = await cliente.listar_cotas_barraca(barraca_id, terminal_id)
+    assert r_consumo.status is StatusCota.INDISPONIVEL
+    assert r_devolver.status is StatusCota.INDISPONIVEL
+    assert r_listar.sucesso is False and r_listar.indisponivel is True
+    assert stub.ConfirmarConsumoCota.await_count == 0
+    assert stub.DevolverOuRevogarCota.await_count == 0
+    assert stub.ListarCotasBarraca.await_count == 0
+
+    # Em MEIO_ABERTO, CancelledError na sonda de ConfirmarConsumoCota libera a vaga
+    cliente.circuito._aberto_em -= 61.0
+    assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
+    stub.ConfirmarConsumoCota.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await cliente.confirmar_consumo_cota(
+            barraca_id, terminal_id, [(item_id, 1)], uuid.uuid4(), uuid.uuid4()
+        )
     assert cliente.circuito.estado is EstadoCircuito.MEIO_ABERTO
     assert cliente.circuito.permite_chamada() is True
