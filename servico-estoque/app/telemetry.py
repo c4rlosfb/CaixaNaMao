@@ -1,13 +1,13 @@
-"""Módulo de observabilidade e correlação distribuída (UUID tracking) — servico-estoque.
+"""Módulo de observabilidade, correlação distribuída e identidade do ator — servico-estoque.
 
-Referência: docs/arquitetura.md e ADR-006.
+Referência: docs/arquitetura.md, ADR-006 e Issue #63.
 
 Padroniza o rastreio de transações ponta a ponta:
-- Interceptador gRPC para capturar e propagar x-correlation-id e x-request-id;
-- Propagação via contexto assíncrono (contextvars);
-- Propagação em eventos SQS (envelope JSON e MessageAttributes);
+- Interceptador gRPC para capturar e propagar `x-correlation-id`, `x-request-id`
+  e a identidade do operador OAuth (`x-actor-id`, `x-actor-email`, `x-oauth-provider`);
+- Propagação via contexto assíncrono (`contextvars`);
 - Middleware ASGI para o serviço de health check HTTP (porta 8002);
-- Filtro de log para formato unificado com [corr=<uuid> req=<uuid>].
+- Filtro de log para formato unificado com `[corr=<uuid> req=<uuid> actor=<ator>]`.
 """
 
 from __future__ import annotations
@@ -28,10 +28,20 @@ REQUEST_ID_HEADER = "x-request-id"
 CORRELATION_ID_HTTP_HEADER = "X-Correlation-ID"
 REQUEST_ID_HTTP_HEADER = "X-Request-ID"
 
-LOG_FORMAT = "%(levelname)s | %(name)s | [corr=%(correlation_id)s req=%(request_id)s] | %(message)s"
+ACTOR_ID_HEADER = "x-actor-id"
+ACTOR_EMAIL_HEADER = "x-actor-email"
+OAUTH_PROVIDER_HEADER = "x-oauth-provider"
+
+LOG_FORMAT = (
+    "%(levelname)s | %(name)s | [corr=%(correlation_id)s req=%(request_id)s actor=%(actor)s] "
+    "| %(message)s"
+)
 
 _correlation_id_ctx: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 _request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
+_actor_id_ctx: ContextVar[str | None] = ContextVar("actor_id", default=None)
+_actor_email_ctx: ContextVar[str | None] = ContextVar("actor_email", default=None)
+_oauth_provider_ctx: ContextVar[str | None] = ContextVar("oauth_provider", default=None)
 
 
 def validar_uuid(valor: str | None) -> str | None:
@@ -60,6 +70,39 @@ def get_request_id() -> str | None:
     return _request_id_ctx.get()
 
 
+def get_actor_id() -> str | None:
+    """Retorna o UUID do operador propagado via metadados gRPC."""
+    return _actor_id_ctx.get()
+
+
+def get_actor_email() -> str | None:
+    """Retorna o e-mail do operador propagado via metadados gRPC."""
+    return _actor_email_ctx.get()
+
+
+def get_oauth_provider() -> str | None:
+    """Retorna o provedor OAuth do operador propagado via metadados gRPC."""
+    return _oauth_provider_ctx.get()
+
+
+@contextmanager
+def actor_scope(
+    *,
+    actor_id: str | None = None,
+    actor_email: str | None = None,
+    oauth_provider: str | None = None,
+) -> Iterator[None]:
+    """Context manager que delimita o ator no contexto assíncrono."""
+    tok_id = _actor_id_ctx.set(actor_id)
+    tok_email = _actor_email_ctx.set(actor_email)
+    tok_prov = _oauth_provider_ctx.set(oauth_provider)
+    try:
+        yield
+    finally:
+        _actor_id_ctx.reset(tok_id)
+        _actor_email_ctx.reset(tok_email)
+        _oauth_provider_ctx.reset(tok_prov)
+
 
 @contextmanager
 def correlation_scope(
@@ -79,11 +122,12 @@ def correlation_scope(
 
 
 class CorrelationLogFilter(logging.Filter):
-    """Injeta `correlation_id` e `request_id` em todos os LogRecords formatados."""
+    """Injeta `correlation_id`, `request_id` e `actor` em todos os LogRecords."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.correlation_id = get_correlation_id() or "-"
         record.request_id = get_request_id() or "-"
+        record.actor = get_actor_email() or get_actor_id() or "-"
         return True
 
 
@@ -131,7 +175,8 @@ class CorrelationMiddleware:
         corr_id = validar_ou_gerar_uuid(corr_header)
         req_id = validar_ou_gerar_uuid(req_header)
 
-        with correlation_scope(correlation_id=corr_id, request_id=req_id):
+        with correlation_scope(correlation_id=corr_id, request_id=req_id), actor_scope():
+
             async def send_wrapper(message: Message) -> None:
                 if message["type"] == "http.response.start":
                     headers_list = list(message.get("headers", []))
@@ -144,7 +189,7 @@ class CorrelationMiddleware:
 
 
 class CorrelationServerInterceptor(grpc.aio.ServerInterceptor):
-    """Interceptor gRPC para capturar e propagar x-correlation-id e x-request-id."""
+    """Interceptor gRPC para capturar correlação UUID e identidade do ator OAuth."""
 
     async def intercept_service(
         self,
@@ -162,12 +207,33 @@ class CorrelationServerInterceptor(grpc.aio.ServerInterceptor):
                 metadata = dict(context.invocation_metadata() or [])
                 corr_id = validar_ou_gerar_uuid(metadata.get(CORRELATION_ID_HEADER))
                 req_id = validar_ou_gerar_uuid(metadata.get(REQUEST_ID_HEADER))
+                actor_id = validar_uuid(metadata.get(ACTOR_ID_HEADER))
+                raw_email = metadata.get(ACTOR_EMAIL_HEADER)
+                actor_email = (
+                    str(raw_email).strip() if isinstance(raw_email, str) and raw_email.strip() else None
+                )
+                raw_provider = metadata.get(OAUTH_PROVIDER_HEADER)
+                oauth_provider = (
+                    str(raw_provider).strip().lower()
+                    if isinstance(raw_provider, str) and raw_provider.strip()
+                    else None
+                )
 
-                with correlation_scope(correlation_id=corr_id, request_id=req_id):
-                    context.set_trailing_metadata((
+                with (
+                    correlation_scope(correlation_id=corr_id, request_id=req_id),
+                    actor_scope(
+                        actor_id=actor_id,
+                        actor_email=actor_email,
+                        oauth_provider=oauth_provider,
+                    ),
+                ):
+                    trailing: list[tuple[str, str]] = [
                         (CORRELATION_ID_HEADER, corr_id),
                         (REQUEST_ID_HEADER, req_id),
-                    ))
+                    ]
+                    if actor_id:
+                        trailing.append((ACTOR_ID_HEADER, actor_id))
+                    context.set_trailing_metadata(tuple(trailing))
                     return await orig(request, context)
 
             return grpc.unary_unary_rpc_method_handler(

@@ -40,9 +40,16 @@ from app.services.estoque_service import (
     StatusLiberacao,
     StatusReserva,
 )
+from app.telemetry import get_actor_email, get_actor_id, get_oauth_provider
 from app.tenancy import BARRACA_PADRAO_ID
 
 logger = logging.getLogger(__name__)
+
+
+def _ator_log() -> str:
+    ator = get_actor_email() or get_actor_id() or "-"
+    provedor = get_oauth_provider()
+    return f"{ator} ({provedor})" if provedor else ator
 
 
 async def _uuid_valido(valor: str, campo: str, context: grpc.aio.ServicerContext) -> uuid.UUID:
@@ -132,6 +139,14 @@ def criar_servicer(
             if resultado.status is StatusReserva.QUANTIDADE_INVALIDA:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
 
+            logger.info(
+                "RPC CheckAndReserve: item=%s pedido=%s barraca=%s status=%s ator=%s",
+                item_id,
+                pedido_id,
+                barraca_id,
+                resultado.status.value,
+                _ator_log(),
+            )
             return estoque_pb2.ReservaResponse(
                 sucesso=resultado.sucesso,
                 status=resultado.status.value,
@@ -225,6 +240,13 @@ def criar_servicer(
             if resultado.status is StatusAlocacaoCota.ENTRADA_INVALIDA:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
 
+            logger.info(
+                "RPC AlocarCotaTerminal: barraca=%s terminal=%s status=%s ator=%s",
+                barraca_id,
+                terminal_id,
+                resultado.status.value,
+                _ator_log(),
+            )
             return estoque_pb2.AlocarCotaResponse(
                 sucesso=resultado.sucesso,
                 status=resultado.status.value,
@@ -262,6 +284,14 @@ def criar_servicer(
             if resultado.status is StatusConsumoCota.ENTRADA_INVALIDA:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
 
+            logger.info(
+                "RPC ConfirmarConsumoCota: barraca=%s terminal=%s pedido=%s status=%s ator=%s",
+                barraca_id,
+                terminal_id,
+                pedido_id,
+                resultado.status.value,
+                _ator_log(),
+            )
             return estoque_pb2.ConfirmarConsumoCotaResponse(
                 sucesso=resultado.sucesso,
                 status=resultado.status.value,
@@ -291,6 +321,14 @@ def criar_servicer(
             if resultado.status is StatusDevolucaoCota.ENTRADA_INVALIDA:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
 
+            logger.info(
+                "RPC DevolverOuRevogarCota: barraca=%s terminal=%s motivo=%s status=%s ator=%s",
+                barraca_id,
+                terminal_id,
+                request.motivo,
+                resultado.status.value,
+                _ator_log(),
+            )
             return estoque_pb2.DevolverCotaResponse(
                 sucesso=resultado.sucesso,
                 status=resultado.status.value,

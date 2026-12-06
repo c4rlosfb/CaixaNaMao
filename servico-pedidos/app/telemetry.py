@@ -1,14 +1,10 @@
-"""Módulo de observabilidade e correlação distribuída (UUID tracking).
-
-Referência: docs/arquitetura.md e ADR-006.
+"""Módulo de observabilidade, correlação distribuída e identidade do ator (ADR-006 / Issue #63).
 
 Padroniza o rastreio de transações ponta a ponta:
-- X-Correlation-ID: identifica a transação de negócio ao cruzar limites de serviço;
-- X-Request-ID: identifica a requisição individual a este serviço;
-- Propagação via contexto assíncrono (contextvars);
-- Propagação automática em chamadas gRPC (metadados x-correlation-id e x-request-id);
-- Propagação em eventos SQS (envelope JSON e MessageAttributes);
-- Filtro de log para formato unificado com [corr=<uuid> req=<uuid>].
+- X-Correlation-ID / X-Request-ID: correlação distribuída HTTP, gRPC e SQS;
+- Identidade do operador (`actor_id`, `actor_email`, `oauth_provider`): contexto
+  assíncrono via contextvars, logs estruturados `[corr=... req=... actor=...]` e
+  propagação automática via metadados gRPC (`x-actor-id`, `x-actor-email`, `x-oauth-provider`).
 """
 
 from __future__ import annotations
@@ -26,10 +22,20 @@ REQUEST_ID_HEADER = "x-request-id"
 CORRELATION_ID_HTTP_HEADER = "X-Correlation-ID"
 REQUEST_ID_HTTP_HEADER = "X-Request-ID"
 
-LOG_FORMAT = "%(levelname)s | %(name)s | [corr=%(correlation_id)s req=%(request_id)s] | %(message)s"
+ACTOR_ID_HEADER = "x-actor-id"
+ACTOR_EMAIL_HEADER = "x-actor-email"
+OAUTH_PROVIDER_HEADER = "x-oauth-provider"
+
+LOG_FORMAT = (
+    "%(levelname)s | %(name)s | [corr=%(correlation_id)s req=%(request_id)s actor=%(actor)s] "
+    "| %(message)s"
+)
 
 _correlation_id_ctx: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 _request_id_ctx: ContextVar[str | None] = ContextVar("request_id", default=None)
+_actor_id_ctx: ContextVar[str | None] = ContextVar("actor_id", default=None)
+_actor_email_ctx: ContextVar[str | None] = ContextVar("actor_email", default=None)
+_oauth_provider_ctx: ContextVar[str | None] = ContextVar("oauth_provider", default=None)
 
 
 def validar_uuid(valor: str | None) -> str | None:
@@ -58,6 +64,51 @@ def get_request_id() -> str | None:
     return _request_id_ctx.get()
 
 
+def get_actor_id() -> str | None:
+    """Retorna o UUID do operador autenticado no contexto atual."""
+    return _actor_id_ctx.get()
+
+
+def get_actor_email() -> str | None:
+    """Retorna o e-mail OAuth/local do operador autenticado no contexto atual."""
+    return _actor_email_ctx.get()
+
+
+def get_oauth_provider() -> str | None:
+    """Retorna o provedor OAuth (`google` | `github` | `local`) do contexto atual."""
+    return _oauth_provider_ctx.get()
+
+
+def set_actor_context(
+    *,
+    actor_id: str | None = None,
+    actor_email: str | None = None,
+    oauth_provider: str | None = None,
+) -> None:
+    """Registra a identidade do operador autenticado no contexto da requisição atual."""
+    _actor_id_ctx.set(actor_id)
+    _actor_email_ctx.set(actor_email)
+    _oauth_provider_ctx.set(oauth_provider)
+
+
+@contextmanager
+def actor_scope(
+    *,
+    actor_id: str | None = None,
+    actor_email: str | None = None,
+    oauth_provider: str | None = None,
+) -> Iterator[None]:
+    """Context manager que define e restaura o ator no contexto assíncrono."""
+    tok_id = _actor_id_ctx.set(actor_id)
+    tok_email = _actor_email_ctx.set(actor_email)
+    tok_prov = _oauth_provider_ctx.set(oauth_provider)
+    try:
+        yield
+    finally:
+        _actor_id_ctx.reset(tok_id)
+        _actor_email_ctx.reset(tok_email)
+        _oauth_provider_ctx.reset(tok_prov)
+
 
 @contextmanager
 def correlation_scope(
@@ -77,11 +128,12 @@ def correlation_scope(
 
 
 class CorrelationLogFilter(logging.Filter):
-    """Injeta `correlation_id` e `request_id` em todos os LogRecords formatados."""
+    """Injeta `correlation_id`, `request_id` e `actor` em todos os LogRecords."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.correlation_id = get_correlation_id() or "-"
         record.request_id = get_request_id() or "-"
+        record.actor = get_actor_email() or get_actor_id() or "-"
         return True
 
 
@@ -93,12 +145,10 @@ def configurar_logging(level: str | int = logging.INFO) -> None:
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
 
-    # Verifica se já existe um manipulador com CorrelationLogFilter para evitar duplicatas
     filtro_presente = any(isinstance(f, CorrelationLogFilter) for f in root_logger.filters)
     if not filtro_presente:
         root_logger.addFilter(CorrelationLogFilter())
 
-    # Atualiza formatters existentes ou configura StreamHandler padrão
     if not root_logger.handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
@@ -131,7 +181,8 @@ class CorrelationMiddleware:
         corr_id = validar_ou_gerar_uuid(corr_header)
         req_id = validar_ou_gerar_uuid(req_header)
 
-        with correlation_scope(correlation_id=corr_id, request_id=req_id):
+        with correlation_scope(correlation_id=corr_id, request_id=req_id), actor_scope():
+
             async def send_wrapper(message: Message) -> None:
                 if message["type"] == "http.response.start":
                     headers_list = list(message.get("headers", []))
@@ -144,10 +195,20 @@ class CorrelationMiddleware:
 
 
 def obter_metadados_grpc() -> list[tuple[str, str]]:
-    """Gera metadados gRPC (x-correlation-id e x-request-id) a partir do contexto atual."""
+    """Gera metadados gRPC (correlação + identidade do operador OAuth) do contexto atual."""
     corr_id = get_correlation_id() or str(uuid.uuid4())
     req_id = get_request_id() or str(uuid.uuid4())
-    return [
+    metadados: list[tuple[str, str]] = [
         (CORRELATION_ID_HEADER, corr_id),
         (REQUEST_ID_HEADER, req_id),
     ]
+    actor_id = get_actor_id()
+    actor_email = get_actor_email()
+    oauth_provider = get_oauth_provider()
+    if actor_id:
+        metadados.append((ACTOR_ID_HEADER, actor_id))
+    if actor_email:
+        metadados.append((ACTOR_EMAIL_HEADER, actor_email))
+    if oauth_provider:
+        metadados.append((OAUTH_PROVIDER_HEADER, oauth_provider))
+    return metadados

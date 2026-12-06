@@ -19,6 +19,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import (
     AlocarCotaResult,
     ConsumoCotaResult,
@@ -232,6 +233,15 @@ def mock_sqs() -> SQSClient:
     return mock
 
 
+@pytest.fixture
+def mock_audit() -> AuditClient:
+    """Emissor de auditoria inerte por padrão nos testes de rotas."""
+    mock = MagicMock(spec=AuditClient)
+    mock.agendar_evento = MagicMock(return_value=None)
+    mock.registrar_evento = AsyncMock(return_value=True)
+    return mock
+
+
 # ---------------------------------------------------------------------------
 # JWT de teste
 # ---------------------------------------------------------------------------
@@ -247,6 +257,10 @@ def make_test_token(
     role: str | None = "BARRACA",
     barraca_id: uuid.UUID | None = BARRACA_PADRAO_ID,
     incluir_barraca_id: bool = True,
+    email: str | None = None,
+    nome: str | None = None,
+    oauth_provider: str | None = None,
+    auth_method: str | None = None,
 ) -> str:
     exp = datetime.now(timezone.utc) + (timedelta(seconds=-1) if expired else timedelta(hours=1))
     claims: dict[str, object] = {"sub": str(vendedor_id), "exp": exp}
@@ -254,6 +268,14 @@ def make_test_token(
         claims["role"] = role
     if incluir_barraca_id and barraca_id is not None and role != "ADMIN":
         claims["barraca_id"] = str(barraca_id)
+    if email is not None:
+        claims["email"] = email
+    if nome is not None:
+        claims["nome"] = nome
+    if oauth_provider is not None:
+        claims["oauth_provider"] = oauth_provider
+    if auth_method is not None:
+        claims["auth_method"] = auth_method
     return jwt.encode(claims, secret, algorithm="HS256")
 
 
@@ -267,6 +289,7 @@ def _configurar_overrides(
     estoque: EstoqueClient,
     sqs: SQSClient,
     monkeypatch: pytest.MonkeyPatch,
+    audit: AuditClient | None = None,
 ) -> None:
     """Aponta as dependências do app para o banco de teste e os mocks informados."""
     # monkeypatch em vez de mutar o objeto global: o valor é restaurado no fim do teste.
@@ -278,6 +301,8 @@ def _configurar_overrides(
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_estoque_client] = lambda: estoque
     app.dependency_overrides[get_sqs_client] = lambda: sqs
+    if audit is not None:
+        app.dependency_overrides[get_audit_client] = lambda: audit
 
 
 @pytest_asyncio.fixture
@@ -285,10 +310,11 @@ async def client(
     db_session: AsyncSession,
     mock_estoque_ok: EstoqueClient,
     mock_sqs: SQSClient,
+    mock_audit: AuditClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[AsyncClient, None]:
     """HTTP client com banco de teste e estoque respondendo com sucesso."""
-    _configurar_overrides(db_session, mock_estoque_ok, mock_sqs, monkeypatch)
+    _configurar_overrides(db_session, mock_estoque_ok, mock_sqs, monkeypatch, audit=mock_audit)
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
@@ -303,10 +329,13 @@ async def client_estoque_insuficiente(
     db_session: AsyncSession,
     mock_estoque_insuficiente: EstoqueClient,
     mock_sqs: SQSClient,
+    mock_audit: AuditClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[AsyncClient, None]:
     """HTTP client com estoque recusando a reserva por saldo insuficiente."""
-    _configurar_overrides(db_session, mock_estoque_insuficiente, mock_sqs, monkeypatch)
+    _configurar_overrides(
+        db_session, mock_estoque_insuficiente, mock_sqs, monkeypatch, audit=mock_audit
+    )
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"

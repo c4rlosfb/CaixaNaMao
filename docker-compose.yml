@@ -169,6 +169,8 @@ services:
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
       PERMITIR_CATALOGO_PUBLICO_DEMO: ${PERMITIR_CATALOGO_PUBLICO_DEMO:-true}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://servico-autenticacao:8001}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
     volumes:
       - ./servico-pedidos/static:/app/static:ro
     depends_on:
