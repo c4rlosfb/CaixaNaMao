@@ -45,6 +45,9 @@ _CHAVES_SENSIVEIS = frozenset(
     }
 )
 
+# Conjunto global de tarefas em voo no processo (dimensionado para o singleton
+# `get_audit_client()`), garantindo referência forte contra GC e drenagem limpa
+# em `aguardar_auditorias()`.
 _tarefas_auditoria: set[asyncio.Task[bool]] = set()
 
 
@@ -225,8 +228,9 @@ class AuditClient:
     def agendar_evento(self, **kwargs: Any) -> bool:
         """Agenda emissão em background sem bloquear a resposta HTTP da venda.
 
-        Aplica limite de tarefas em voo (`_max_inflight`) para evitar crescimento
-        ilimitado de memória sob sobrecarga ou lentidão do coletor (fail-open).
+        Aplica limite global de tarefas em voo no processo (`_tarefas_auditoria`
+        <= `_max_inflight`, pensado para a instância singleton de `get_audit_client()`)
+        para evitar crescimento ilimitado de memória sob sobrecarga (fail-open).
         """
         try:
             if len(_tarefas_auditoria) >= self._max_inflight:
