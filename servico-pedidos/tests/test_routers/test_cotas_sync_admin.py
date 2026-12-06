@@ -586,3 +586,35 @@ async def test_jwt_barraca_sem_barraca_id_exige_flag_dev_tokens(
     resp = await client.get("/produtos", headers=headers)
     assert resp.status_code == 200
     assert len(resp.json()) == 4
+
+
+async def test_sincronizar_offline_aplica_preco_autoritativo_do_catalogo(
+    client: AsyncClient,
+    db_session,
+) -> None:
+    """Venda offline com preco_unitario adulterado deve persistir com o preço do catálogo."""
+    from decimal import Decimal
+
+    venda_id = uuid.uuid4()
+    payload = {
+        "terminal_id": str(uuid.uuid4()),
+        "vendas": [
+            {
+                "pedido_id": str(venda_id),
+                "criado_em_offline": datetime.now(timezone.utc).isoformat(),
+                "itens": [{"item_id": str(COXINHA_ID), "quantidade": 2, "preco_unitario": "0.01"}],
+            }
+        ],
+        "devolver_cota_restante": False,
+    }
+    resp = await client.post(
+        "/pedidos/sincronizar-offline",
+        json=payload,
+        headers=_headers_barraca(BARRACA_01_ID),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["resultados"][0]["status"] == "SINCRONIZADO"
+
+    pedido = await db_session.get(Pedido, venda_id)
+    assert pedido is not None
+    assert pedido.total == Decimal("11.00")

@@ -103,6 +103,33 @@ async def test_login_rejeita_redirect_fora_da_allowlist(
     assert resposta.status_code == 400
 
 
+async def test_login_rejeita_redirect_arbitrario_quando_allowlist_vazia(
+    client: AsyncClient, dados: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail-closed: allowlist vazia aceita somente OAUTH_REDIRECT_URI."""
+    monkeypatch.setattr(settings, "oauth_allowed_redirect_uris", "")
+    monkeypatch.setattr(settings, "oauth_redirect_uri", REDIRECT)
+    challenge = oauth.calcular_code_challenge(oauth.gerar_state())
+
+    recusado = await client.get(
+        "/auth/oauth/google/login",
+        params={
+            "code_challenge": challenge,
+            "redirect_uri": "https://evil.example/steal",
+        },
+    )
+    assert recusado.status_code == 400
+
+    aceito = await client.get(
+        "/auth/oauth/google/login",
+        params={
+            "code_challenge": challenge,
+            "redirect_uri": REDIRECT,
+        },
+    )
+    assert aceito.status_code == 200
+
+
 async def test_callback_google_cria_usuario_barrraca_e_jwt_enriquecido(
     client: AsyncClient,
     dados: dict,

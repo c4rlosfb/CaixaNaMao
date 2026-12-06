@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -42,7 +43,8 @@ from app.schemas.cota import (
     SincronizarOfflineRequest,
     SincronizarOfflineResponse,
 )
-from app.schemas.pedido import PedidoCreate
+from app.schemas.pedido import ItemPedidoCreate, PedidoCreate
+from app.schemas.produto import CATALOGO_PRODUTOS_MAP
 from app.services.cota_helpers import cota_result_para_response, raise_for_cota_status
 from app.telemetry import get_correlation_id, get_request_id
 from app.tenancy import BARRACA_PADRAO_ID
@@ -65,6 +67,29 @@ def _validar_total(total: Decimal) -> None:
                 f"{total}"
             ),
         )
+
+
+def _validar_itens_catalogo_online(
+    itens: Sequence[ItemPedidoCreate], barraca_id: uuid.UUID
+) -> None:
+    """Impede adulteração de preço ou compra cross-tenant para itens do catálogo."""
+    for item in itens:
+        base = CATALOGO_PRODUTOS_MAP.get(item.item_id)
+        if base is None:
+            continue
+        if base["barraca_id"] != barraca_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Item {item.item_id} não pertence à barraca informada",
+            )
+        if Decimal(str(item.preco_unitario)) != base["preco"]:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Preço unitário divergente do catálogo para {base['nome']} "
+                    f"(esperado: {base['preco']})"
+                ),
+            )
 
 
 # Publicações de eventos em voo (best-effort). Ficam registradas para não serem
@@ -168,6 +193,8 @@ class PedidoService:
                     "Retry idempotente do pedido %s (Idempotency-Key reapresentada)", pedido_id
                 )
                 return existente, False
+
+        _validar_itens_catalogo_online(payload.itens, barraca_id)
 
         total = sum(
             (Decimal(str(item.preco_unitario)) * item.quantidade for item in payload.itens),
@@ -310,8 +337,36 @@ class PedidoService:
                 )
                 continue
 
+            itens_normalizados: list[ItemPedidoCreate] = []
+            item_fora_da_barraca = False
+            for item_offline in venda.itens:
+                base = CATALOGO_PRODUTOS_MAP.get(item_offline.item_id)
+                if base is not None:
+                    if base["barraca_id"] != barraca_id:
+                        item_fora_da_barraca = True
+                        break
+                    itens_normalizados.append(
+                        ItemPedidoCreate(
+                            item_id=item_offline.item_id,
+                            quantidade=item_offline.quantidade,
+                            preco_unitario=base["preco"],
+                        )
+                    )
+                else:
+                    itens_normalizados.append(item_offline)
+
+            if item_fora_da_barraca:
+                resultados.append(
+                    ResultadoVendaSync(
+                        pedido_id=venda.pedido_id,
+                        status="ERRO",
+                        mensagem="Item não pertence à barraca informada",
+                    )
+                )
+                continue
+
             total = sum(
-                (Decimal(str(i.preco_unitario)) * i.quantidade for i in venda.itens),
+                (Decimal(str(i.preco_unitario)) * i.quantidade for i in itens_normalizados),
                 Decimal(0),
             )
             if total > TOTAL_MAXIMO:
@@ -331,7 +386,7 @@ class PedidoService:
             consumo = await self._estoque.confirmar_consumo_cota(
                 barraca_id=barraca_id,
                 terminal_id=payload.terminal_id,
-                itens=[(i.item_id, i.quantidade) for i in venda.itens],
+                itens=[(i.item_id, i.quantidade) for i in itens_normalizados],
                 pedido_id=venda.pedido_id,
                 request_uuid=uuid.uuid4(),
             )
@@ -365,7 +420,7 @@ class PedidoService:
             try:
                 pedido = await self._repo.create(
                     vendedor_id=vendedor_id,
-                    itens=venda.itens,
+                    itens=itens_normalizados,
                     total=total,
                     pedido_id=venda.pedido_id,
                     barraca_id=barraca_id,
