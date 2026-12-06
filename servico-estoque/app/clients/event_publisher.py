@@ -56,14 +56,17 @@ class SQSEventPublisher:
         queue_name: str,
         endpoint_url: str | None = None,
         region_name: str = "us-east-1",
-        aws_access_key_id: str = "test",
-        aws_secret_access_key: str = "test",
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        aws_session_token: str | None = None,
     ) -> None:
+        endpoint_limpo = endpoint_url.strip() if endpoint_url else None
         self._queue_name = queue_name
-        self._endpoint_url = endpoint_url
+        self._endpoint_url = endpoint_limpo or None
         self._region_name = region_name
         self._aws_access_key_id = aws_access_key_id
         self._aws_secret_access_key = aws_secret_access_key
+        self._aws_session_token = aws_session_token
         self._cliente = None
         self._url_fila: str | None = None  # cache: evita get_queue_url a cada evento
         self._tarefas: set[asyncio.Task[None]] = set()
@@ -73,20 +76,34 @@ class SQSEventPublisher:
             import boto3
             from botocore.config import Config
 
-            self._cliente = boto3.client(
-                "sqs",
-                endpoint_url=self._endpoint_url,
-                region_name=self._region_name,
-                aws_access_key_id=self._aws_access_key_id,
-                aws_secret_access_key=self._aws_secret_access_key,
+            kwargs: dict[str, object] = {
+                "region_name": self._region_name,
                 # Best-effort não pode virar espera longa: falha rápido e não fica
                 # retentando em background com conexão pendurada.
-                config=Config(
+                "config": Config(
                     connect_timeout=2.0,
                     read_timeout=2.0,
                     retries={"max_attempts": 1, "mode": "standard"},
                 ),
-            )
+            }
+            if self._endpoint_url:
+                kwargs["endpoint_url"] = self._endpoint_url
+                kwargs["aws_access_key_id"] = self._aws_access_key_id or "test"
+                kwargs["aws_secret_access_key"] = self._aws_secret_access_key or "test"
+            elif (
+                self._aws_access_key_id
+                and self._aws_secret_access_key
+                and self._aws_access_key_id != "test"
+                and self._aws_secret_access_key != "test"
+            ):
+                # Em AWS real: aceita credenciais explícitas (incl. AWS Academy AWS_SESSION_TOKEN);
+                # quando ausentes, delega automaticamente à IAM Role da instância EC2.
+                kwargs["aws_access_key_id"] = self._aws_access_key_id
+                kwargs["aws_secret_access_key"] = self._aws_secret_access_key
+                if self._aws_session_token:
+                    kwargs["aws_session_token"] = self._aws_session_token
+
+            self._cliente = boto3.client("sqs", **kwargs)
         return self._cliente
 
     def _obter_url_fila(self) -> str:  # pragma: no cover - exige AWS
@@ -160,8 +177,9 @@ def criar_event_publisher(
     queue_name: str,
     endpoint_url: str | None,
     region_name: str,
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
+    aws_access_key_id: str | None = None,
+    aws_secret_access_key: str | None = None,
+    aws_session_token: str | None = None,
 ) -> EventPublisher:
     """Fábrica do publisher configurado."""
     return SQSEventPublisher(
@@ -170,6 +188,7 @@ def criar_event_publisher(
         region_name=region_name,
         aws_access_key_id=aws_access_key_id,
         aws_secret_access_key=aws_secret_access_key,
+        aws_session_token=aws_session_token,
     )
 
 

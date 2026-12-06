@@ -243,6 +243,24 @@ Para habilitar o login com **Google** ou **GitHub** no PWA com registro automát
      --pwa-origin https://<usuario>.github.io
    ```
 
+### 5.7 Serviço de Notificações e Filas AWS SQS (Issue #19)
+O `servico-notificacoes` consome `caixanamao-pedidos-criados` e `caixanamao-estoque-atualizado` em background e expõe endpoints de diagnóstico **apenas em loopback (`127.0.0.1:8003`)** em homologação (`mem_limit: 192m`):
+
+1. **Provisione as filas + DLQs no AWS SQS real (idempotente):**
+   ```bash
+   bash scripts/configurar_sqs.sh --region us-east-1
+   ```
+2. **Credenciais AWS na EC2:**
+   - **Com IAM Role (`LabInstanceProfile`) com permissão SQS:** deixe `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` e `SQS_HOMOLOG_ENDPOINT_URL` vazios no `.env` — o `boto3` utiliza a Role da instância automaticamente.
+   - **No AWS Academy Sandbox sem permissão SQS na Role:** preencha `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e `AWS_SESSION_TOKEN` (credenciais temporárias da sessão) no `.env` da EC2 (nunca commite no Git).
+   - **Sem AWS SQS (emulação opcional com LocalStack):** suba com `--profile localstack` e defina `SQS_HOMOLOG_ENDPOINT_URL=http://localstack:4566`.
+3. **Verifique o consumo e os alertas na EC2:**
+   ```bash
+   curl -s http://127.0.0.1:8003/health
+   curl -s http://127.0.0.1:8003/metricas
+   curl -s http://127.0.0.1:8003/notificacoes?limit=10
+   ```
+
 ---
 
 ## 6. Roteiro de Validação e Evidências

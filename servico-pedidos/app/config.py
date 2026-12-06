@@ -32,8 +32,9 @@ class Settings(BaseSettings):
     # --- Mensageria assíncrona (ADR-005) ---
     aws_endpoint_url: str | None = None  # None em produção real; URL do LocalStack em dev
     aws_default_region: str = "us-east-1"
-    aws_access_key_id: str = "test"
-    aws_secret_access_key: str = "test"
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    aws_session_token: str | None = None
     sqs_queue_pedidos: str = "caixanamao-pedidos-criados"
 
     # --- Circuit Breaker do caminho Pedidos -> Estoque (issue #16) ---

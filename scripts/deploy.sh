@@ -6,8 +6,8 @@
 #   bash scripts/deploy.sh --criar-swap                 # cria Swap 2GB (se ausente) e sobe a stack
 #   bash scripts/deploy.sh --pwa-origin https://...     # adiciona origem HTTPS do PWA em CORS_ALLOWED_ORIGINS
 #   bash scripts/deploy.sh --down                       # derruba a stack
-#   SERVICOS="postgres redis servico-estoque servico-autenticacao servico-pedidos frontend-pwa localstack" \
-#       bash scripts/deploy.sh                          # inclui o LocalStack (SQS) na subida
+#   SERVICOS="postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos servico-notificacoes frontend-pwa localstack" \
+#       SQS_HOMOLOG_ENDPOINT_URL=http://localstack:4566 bash scripts/deploy.sh  # opcional: emula SQS via LocalStack
 #
 # Pré-requisitos: docker + docker compose (>= 2.24, por causa do `!override`).
 # =============================================================================
@@ -20,7 +20,7 @@ SERVICOS_DEFINIDO="false"
 if [ -n "${SERVICOS:-}" ]; then
     SERVICOS_DEFINIDO="true"
 fi
-SERVICOS="${SERVICOS:-postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos frontend-pwa}"
+SERVICOS="${SERVICOS:-postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos servico-notificacoes frontend-pwa}"
 ESPERA_SEGUNDOS="${ESPERA_SEGUNDOS:-240}"
 CRIAR_SWAP="${CRIAR_SWAP:-false}"
 USAR_TLS="${USAR_TLS:-false}"
@@ -78,7 +78,7 @@ done
 if [ "$USAR_TLS" = "true" ]; then
     COMPOSE+=(-f docker-compose.tls.yml)
     if [ "$SERVICOS_DEFINIDO" = "false" ]; then
-        SERVICOS="postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos edge-tls"
+        SERVICOS="postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos servico-notificacoes edge-tls"
     fi
 fi
 
@@ -198,6 +198,9 @@ verificar_health_todos() {
     if contem_servico "servico-estoque"; then
         curl -fsS http://127.0.0.1:8002/health >/dev/null 2>&1 || return 1
     fi
+    if contem_servico "servico-notificacoes"; then
+        curl -fsS http://127.0.0.1:8003/health >/dev/null 2>&1 || return 1
+    fi
     if contem_servico "frontend-pwa"; then
         curl -fsS http://127.0.0.1:8081/healthz >/dev/null 2>&1 || return 1
     fi
@@ -214,7 +217,7 @@ until verificar_health_todos; do
         cat >&2 <<FIM
 ERRO: os serviços não ficaram saudáveis em ${ESPERA_SEGUNDOS}s. Diagnóstico:
   ${COMPOSE[*]} ps
-  ${COMPOSE[*]} logs --tail=80 servico-pedidos servico-autenticacao servico-estoque frontend-pwa
+  ${COMPOSE[*]} logs --tail=80 servico-pedidos servico-autenticacao servico-estoque servico-notificacoes frontend-pwa
 FIM
         exit 1
     fi
