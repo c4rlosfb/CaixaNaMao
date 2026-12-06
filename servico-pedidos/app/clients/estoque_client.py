@@ -1,6 +1,7 @@
 """Cliente gRPC para o servico-estoque.
 
-Encapsula o canal gRPC e expõe métodos Python tipados.
+Encapsula o canal gRPC e expõe métodos Python tipados para reserva online e
+operações Escrow (cotas locais por terminal — ADR-008 e ADR-009).
 O canal é criado uma única vez (singleton) e reutilizado entre requests.
 
 Nota: os stubs (estoque_pb2, estoque_pb2_grpc) são gerados em build time pelo
@@ -25,7 +26,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 
 import grpc
@@ -51,6 +53,19 @@ class StatusReserva(str, Enum):
     ERRO = "ERRO"
 
 
+class StatusCota(str, Enum):
+    CONFIRMADO = "CONFIRMADO"
+    JA_PROCESSADO = "JA_PROCESSADO"
+    ESTOQUE_INSUFICIENTE = "ESTOQUE_INSUFICIENTE"
+    ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
+    COTA_INSUFICIENTE = "COTA_INSUFICIENTE"
+    COTA_NAO_ENCONTRADA = "COTA_NAO_ENCONTRADA"
+    ITEM_NAO_ENCONTRADO = "ITEM_NAO_ENCONTRADO"
+    INVALID_ARGUMENT = "INVALID_ARGUMENT"
+    INDISPONIVEL = "INDISPONIVEL"
+    ERRO = "ERRO"
+
+
 @dataclass
 class ReservaResult:
     sucesso: bool
@@ -70,6 +85,77 @@ class ItemEstoqueResult:
     nome: str
     quantidade_disponivel: int
     quantidade_reservada: int
+
+
+@dataclass
+class CotaTerminalResult:
+    item_id: uuid.UUID
+    terminal_id: uuid.UUID
+    quantidade_alocada: int
+    expira_em: str
+
+
+@dataclass
+class AlocarCotaResult:
+    sucesso: bool
+    status: StatusCota
+    mensagem: str
+    cotas: list[CotaTerminalResult] = field(default_factory=list)
+
+
+@dataclass
+class ConsumoCotaResult:
+    sucesso: bool
+    status: StatusCota
+    mensagem: str
+    ja_processado: bool = False
+    cotas: list[CotaTerminalResult] = field(default_factory=list)
+
+
+@dataclass
+class DevolverCotaResult:
+    sucesso: bool
+    status: StatusCota
+    mensagem: str
+    cotas: list[CotaTerminalResult] = field(default_factory=list)
+
+
+@dataclass
+class ListarCotasResult:
+    sucesso: bool
+    cotas: list[CotaTerminalResult] = field(default_factory=list)
+    indisponivel: bool = False
+    mensagem: str = ""
+
+
+def _parse_cotas_proto(cotas_proto) -> list[CotaTerminalResult]:
+    return [
+        CotaTerminalResult(
+            item_id=uuid.UUID(c.item_id),
+            terminal_id=uuid.UUID(c.terminal_id),
+            quantidade_alocada=int(c.quantidade_alocada),
+            expira_em=str(c.expira_em),
+        )
+        for c in cotas_proto
+    ]
+
+
+def _status_cota_seguro(valor: str) -> StatusCota:
+    try:
+        return StatusCota(valor)
+    except ValueError:
+        return StatusCota.ERRO
+
+
+def _status_cota_de_rpc_error(exc: grpc.aio.AioRpcError) -> StatusCota:
+    code = exc.code()
+    if code == grpc.StatusCode.NOT_FOUND:
+        return StatusCota.ITEM_NAO_ENCONTRADO
+    if code == grpc.StatusCode.INVALID_ARGUMENT:
+        return StatusCota.INVALID_ARGUMENT
+    if code in FALHAS_DE_TRANSPORTE:
+        return StatusCota.INDISPONIVEL
+    return StatusCota.ERRO
 
 
 class EstoqueClient:
@@ -122,6 +208,7 @@ class EstoqueClient:
         quantidade: int,
         pedido_id: uuid.UUID,
         request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
     ) -> ReservaResult:
         if not self._available or self._stub is None:
             return ReservaResult(
@@ -139,12 +226,15 @@ class EstoqueClient:
         try:
             from app.clients import estoque_pb2  # type: ignore[import]
 
-            request = estoque_pb2.ReservaRequest(
-                item_id=str(item_id),
-                quantidade=quantidade,
-                pedido_id=str(pedido_id),
-                request_uuid=str(request_uuid),
-            )
+            req_kwargs: dict[str, object] = {
+                "item_id": str(item_id),
+                "quantidade": quantidade,
+                "pedido_id": str(pedido_id),
+                "request_uuid": str(request_uuid),
+            }
+            if barraca_id is not None:
+                req_kwargs["barraca_id"] = str(barraca_id)
+            request = estoque_pb2.ReservaRequest(**req_kwargs)
             metadata = obter_metadados_grpc()
             response = await self._stub.CheckAndReserve(request, timeout=5.0, metadata=metadata)
             self._breaker.registrar_sucesso()
@@ -173,6 +263,7 @@ class EstoqueClient:
         item_id: uuid.UUID,
         quantidade: int,
         pedido_id: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
     ) -> ReleaseResult:
         """Libera reserva de estoque (compensação / cancelamento).
 
@@ -186,11 +277,14 @@ class EstoqueClient:
         try:
             from app.clients import estoque_pb2  # type: ignore[import]
 
-            request = estoque_pb2.ReleaseRequest(
-                item_id=str(item_id),
-                quantidade=quantidade,
-                pedido_id=str(pedido_id),
-            )
+            req_kwargs: dict[str, object] = {
+                "item_id": str(item_id),
+                "quantidade": quantidade,
+                "pedido_id": str(pedido_id),
+            }
+            if barraca_id is not None:
+                req_kwargs["barraca_id"] = str(barraca_id)
+            request = estoque_pb2.ReleaseRequest(**req_kwargs)
             metadata = obter_metadados_grpc()
             response = await self._stub.ReleaseReserva(request, timeout=5.0, metadata=metadata)
             self._breaker.registrar_sucesso()
@@ -200,7 +294,11 @@ class EstoqueClient:
             logger.error("gRPC ReleaseReserva falhou: %s", exc)
             return ReleaseResult(sucesso=False, mensagem=str(exc))
 
-    async def consultar_item(self, item_id: uuid.UUID) -> ItemEstoqueResult | None:
+    async def consultar_item(
+        self,
+        item_id: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+    ) -> ItemEstoqueResult | None:
         """Consulta os dados e saldo atual de um item no servico-estoque via gRPC."""
         if not self._available or self._stub is None:
             logger.warning("Serviço de estoque indisponível para consulta de item %s", item_id)
@@ -212,7 +310,10 @@ class EstoqueClient:
         try:
             from app.clients import estoque_pb2  # type: ignore[import]
 
-            request = estoque_pb2.ItemRequest(item_id=str(item_id))
+            req_kwargs: dict[str, str] = {"item_id": str(item_id)}
+            if barraca_id is not None:
+                req_kwargs["barraca_id"] = str(barraca_id)
+            request = estoque_pb2.ItemRequest(**req_kwargs)
             metadata = obter_metadados_grpc()
             response = await self._stub.ConsultarItem(request, timeout=5.0, metadata=metadata)
             self._breaker.registrar_sucesso()
@@ -236,6 +337,238 @@ class EstoqueClient:
             return None
         finally:
             # Garante liberação da vaga de sondagem inclusive em BaseException (ex.: asyncio.CancelledError).
+            if not contabilizado:
+                self._breaker.liberar_sonda()
+
+    # -----------------------------------------------------------------------
+    # Padrão Escrow — Cotas por terminal (ADR-008 / ADR-009 / issue #52)
+    # -----------------------------------------------------------------------
+
+    async def alocar_cota_terminal(
+        self,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens: Sequence[tuple[uuid.UUID, int]],
+        request_uuid: uuid.UUID,
+        ttl_segundos: int = 0,
+    ) -> AlocarCotaResult:
+        """Transfere quantidade do saldo da barraca para a cota local do terminal."""
+        if not self._available or self._stub is None:
+            return AlocarCotaResult(
+                sucesso=False,
+                status=StatusCota.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (stubs não gerados)",
+            )
+        if not self._breaker.permite_chamada():
+            return AlocarCotaResult(
+                sucesso=False,
+                status=StatusCota.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (circuito aberto)",
+            )
+        contabilizado = False
+        try:
+            from app.clients import estoque_pb2  # type: ignore[import]
+
+            request = estoque_pb2.AlocarCotaRequest(
+                barraca_id=str(barraca_id),
+                terminal_id=str(terminal_id),
+                itens=[
+                    estoque_pb2.ItemQuantidade(item_id=str(item_id), quantidade=qtd)
+                    for item_id, qtd in itens
+                ],
+                request_uuid=str(request_uuid),
+                ttl_segundos=ttl_segundos,
+            )
+            metadata = obter_metadados_grpc()
+            response = await self._stub.AlocarCotaTerminal(request, timeout=5.0, metadata=metadata)
+            self._breaker.registrar_sucesso()
+            contabilizado = True
+            return AlocarCotaResult(
+                sucesso=response.sucesso,
+                status=_status_cota_seguro(response.status),
+                mensagem=response.mensagem,
+                cotas=_parse_cotas_proto(response.cotas),
+            )
+        except grpc.aio.AioRpcError as exc:
+            self._contabilizar(exc)
+            contabilizado = True
+            logger.error("gRPC AlocarCotaTerminal falhou: %s", exc)
+            return AlocarCotaResult(
+                sucesso=False,
+                status=_status_cota_de_rpc_error(exc),
+                mensagem=exc.details() or str(exc),
+            )
+        finally:
+            if not contabilizado:
+                self._breaker.liberar_sonda()
+
+    async def confirmar_consumo_cota(
+        self,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens: Sequence[tuple[uuid.UUID, int]],
+        pedido_id: uuid.UUID,
+        request_uuid: uuid.UUID,
+    ) -> ConsumoCotaResult:
+        """Abate da cota do terminal o consumo de uma venda feita offline (idempotente)."""
+        if not self._available or self._stub is None:
+            return ConsumoCotaResult(
+                sucesso=False,
+                status=StatusCota.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (stubs não gerados)",
+            )
+        if not self._breaker.permite_chamada():
+            return ConsumoCotaResult(
+                sucesso=False,
+                status=StatusCota.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (circuito aberto)",
+            )
+        contabilizado = False
+        try:
+            from app.clients import estoque_pb2  # type: ignore[import]
+
+            request = estoque_pb2.ConfirmarConsumoCotaRequest(
+                barraca_id=str(barraca_id),
+                terminal_id=str(terminal_id),
+                itens=[
+                    estoque_pb2.ItemQuantidade(item_id=str(item_id), quantidade=qtd)
+                    for item_id, qtd in itens
+                ],
+                pedido_id=str(pedido_id),
+                request_uuid=str(request_uuid),
+            )
+            metadata = obter_metadados_grpc()
+            response = await self._stub.ConfirmarConsumoCota(
+                request, timeout=5.0, metadata=metadata
+            )
+            self._breaker.registrar_sucesso()
+            contabilizado = True
+            return ConsumoCotaResult(
+                sucesso=response.sucesso,
+                status=_status_cota_seguro(response.status),
+                mensagem=response.mensagem,
+                ja_processado=bool(response.ja_processado),
+                cotas=_parse_cotas_proto(response.cotas),
+            )
+        except grpc.aio.AioRpcError as exc:
+            self._contabilizar(exc)
+            contabilizado = True
+            logger.error("gRPC ConfirmarConsumoCota falhou: %s", exc)
+            return ConsumoCotaResult(
+                sucesso=False,
+                status=_status_cota_de_rpc_error(exc),
+                mensagem=exc.details() or str(exc),
+            )
+        finally:
+            if not contabilizado:
+                self._breaker.liberar_sonda()
+
+    async def devolver_ou_revogar_cota(
+        self,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID,
+        itens: Sequence[tuple[uuid.UUID, int]],
+        motivo: str,
+        request_uuid: uuid.UUID,
+    ) -> DevolverCotaResult:
+        """Devolve cota não utilizada ao saldo da barraca (voluntária ou revogação ADMIN)."""
+        if not self._available or self._stub is None:
+            return DevolverCotaResult(
+                sucesso=False,
+                status=StatusCota.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (stubs não gerados)",
+            )
+        if not self._breaker.permite_chamada():
+            return DevolverCotaResult(
+                sucesso=False,
+                status=StatusCota.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (circuito aberto)",
+            )
+        contabilizado = False
+        try:
+            from app.clients import estoque_pb2  # type: ignore[import]
+
+            request = estoque_pb2.DevolverCotaRequest(
+                barraca_id=str(barraca_id),
+                terminal_id=str(terminal_id),
+                itens=[
+                    estoque_pb2.ItemQuantidade(item_id=str(item_id), quantidade=qtd)
+                    for item_id, qtd in itens
+                ],
+                motivo=motivo,
+                request_uuid=str(request_uuid),
+            )
+            metadata = obter_metadados_grpc()
+            response = await self._stub.DevolverOuRevogarCota(
+                request, timeout=5.0, metadata=metadata
+            )
+            self._breaker.registrar_sucesso()
+            contabilizado = True
+            return DevolverCotaResult(
+                sucesso=response.sucesso,
+                status=_status_cota_seguro(response.status),
+                mensagem=response.mensagem,
+                cotas=_parse_cotas_proto(response.cotas),
+            )
+        except grpc.aio.AioRpcError as exc:
+            self._contabilizar(exc)
+            contabilizado = True
+            logger.error("gRPC DevolverOuRevogarCota falhou: %s", exc)
+            return DevolverCotaResult(
+                sucesso=False,
+                status=_status_cota_de_rpc_error(exc),
+                mensagem=exc.details() or str(exc),
+            )
+        finally:
+            if not contabilizado:
+                self._breaker.liberar_sonda()
+
+    async def listar_cotas_barraca(
+        self,
+        barraca_id: uuid.UUID,
+        terminal_id: uuid.UUID | None = None,
+    ) -> ListarCotasResult:
+        """Lista as cotas ativas da barraca (opcionalmente filtradas por terminal)."""
+        if not self._available or self._stub is None:
+            return ListarCotasResult(
+                sucesso=False,
+                indisponivel=True,
+                mensagem="Serviço de estoque indisponível (stubs não gerados)",
+            )
+        if not self._breaker.permite_chamada():
+            return ListarCotasResult(
+                sucesso=False,
+                indisponivel=True,
+                mensagem="Serviço de estoque indisponível (circuito aberto)",
+            )
+        contabilizado = False
+        try:
+            from app.clients import estoque_pb2  # type: ignore[import]
+
+            request = estoque_pb2.ListarCotasRequest(
+                barraca_id=str(barraca_id),
+                terminal_id=str(terminal_id) if terminal_id is not None else "",
+            )
+            metadata = obter_metadados_grpc()
+            response = await self._stub.ListarCotasBarraca(
+                request, timeout=5.0, metadata=metadata
+            )
+            self._breaker.registrar_sucesso()
+            contabilizado = True
+            return ListarCotasResult(
+                sucesso=True,
+                cotas=_parse_cotas_proto(response.cotas),
+            )
+        except grpc.aio.AioRpcError as exc:
+            self._contabilizar(exc)
+            contabilizado = True
+            logger.error("gRPC ListarCotasBarraca falhou: %s", exc)
+            return ListarCotasResult(
+                sucesso=False,
+                indisponivel=exc.code() in FALHAS_DE_TRANSPORTE,
+                mensagem=exc.details() or str(exc),
+            )
+        finally:
             if not contabilizado:
                 self._breaker.liberar_sonda()
 

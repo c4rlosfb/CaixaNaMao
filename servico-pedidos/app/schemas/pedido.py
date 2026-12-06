@@ -56,6 +56,8 @@ class PedidoCreate(BaseModel):
 class PedidoResponse(BaseModel):
     id: uuid.UUID
     vendedor_id: uuid.UUID
+    barraca_id: uuid.UUID
+    terminal_id: uuid.UUID | None = None
     status: StatusPedido
     total: Decimal
     criado_em: datetime
