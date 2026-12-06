@@ -240,10 +240,23 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
-      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8000}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8000,http://localhost:8080}"
       SEED_ADMIN_LOGIN: ${SEED_ADMIN_LOGIN:-admin}
       SEED_ADMIN_SENHA: ${SEED_ADMIN_SENHA:-admin-demo-123}
       SEED_BARRACA_SENHA: ${SEED_BARRACA_SENHA:-barraca-demo-123}
+      OAUTH_PROVIDER: ${OAUTH_PROVIDER:-google}
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-}
+      OAUTH_GOOGLE_CLIENT_ID: ${OAUTH_GOOGLE_CLIENT_ID:-}
+      OAUTH_GOOGLE_CLIENT_SECRET: ${OAUTH_GOOGLE_CLIENT_SECRET:-}
+      OAUTH_GITHUB_CLIENT_ID: ${OAUTH_GITHUB_CLIENT_ID:-}
+      OAUTH_GITHUB_CLIENT_SECRET: ${OAUTH_GITHUB_CLIENT_SECRET:-}
+      OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-https://localhost:8443/}
+      OAUTH_ALLOWED_REDIRECT_URIS: ${OAUTH_ALLOWED_REDIRECT_URIS:-https://localhost:8443/,http://localhost:3000/}
+      OAUTH_ADMIN_EMAILS: ${OAUTH_ADMIN_EMAILS:-}
+      OAUTH_DEFAULT_BARRACA_ID: ${OAUTH_DEFAULT_BARRACA_ID:-aaaaaaaa-1111-1111-1111-111111111111}
+      OAUTH_STATE_TTL_SEGUNDOS: ${OAUTH_STATE_TTL_SEGUNDOS:-600}
+      INTERNAL_AUDIT_TOKEN: ${INTERNAL_AUDIT_TOKEN:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       postgres:
@@ -258,6 +271,22 @@ services:
       start_period: 15s
 
   # ---------------------------------------------------------------------------
+  # Frontend PWA Offline-First (nginx:alpine, zero Node.js em runtime — ADR-010)
+  # ---------------------------------------------------------------------------
+  frontend-pwa:
+    build:
+      context: ./frontend-pwa
+      dockerfile: Dockerfile
+    ports:
+      - "8080:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
   # Serviço de Notificações — consumidor assíncrono AWS SQS (ADR-005 / Issue #19)
   # ---------------------------------------------------------------------------
   servico-notificacoes:
@@ -269,8 +298,9 @@ services:
     environment:
       AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://localstack:4566}
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       SQS_QUEUE_PEDIDOS: ${SQS_QUEUE_PEDIDOS:-caixanamao-pedidos-criados}
       SQS_QUEUE_ESTOQUE: ${SQS_QUEUE_ESTOQUE:-caixanamao-estoque-atualizado}
       SQS_WAIT_TIME_SECONDS: ${SQS_WAIT_TIME_SECONDS:-10}

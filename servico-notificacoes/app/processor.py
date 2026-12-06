@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -120,12 +121,14 @@ class EventProcessor:
         idempotency: IdempotencyStore,
         channels: Sequence[NotificationChannel],
         limiar_estoque_baixo: int = 3,
+        idempotency_processing_ttl_segundos: int = 30,
         idempotency_ttl_segundos: int = 345600,
         metricas: MetricasServico | None = None,
     ) -> None:
         self._idempotency = idempotency
         self._channels = list(channels)
         self._limiar_estoque_baixo = limiar_estoque_baixo
+        self._processing_ttl = idempotency_processing_ttl_segundos
         self._idempotency_ttl = idempotency_ttl_segundos
         self.metricas = metricas or MetricasServico()
 
@@ -192,10 +195,17 @@ class EventProcessor:
                 m.poison_pills += 1
                 return ResultadoProcessamento.POISON_PILL
 
-            if await self._idempotency.ja_processado(evento.event_id):
+            claim_token = str(uuid.uuid4())
+            adquirido = await self._idempotency.adquirir_processamento(
+                evento.event_id,
+                claim_token,
+                ttl_segundos=self._processing_ttl,
+            )
+            if not adquirido:
                 m.duplicadas += 1
                 logger.info(
-                    "Evento SQS duplicado ignorado (idempotência): event_id=%s fila=%s",
+                    "Evento SQS duplicado ou já em processamento ignorado (idempotência atômica): "
+                    "event_id=%s fila=%s",
                     evento.event_id,
                     fila,
                 )
@@ -211,19 +221,21 @@ class EventProcessor:
             try:
                 for canal in self._channels:
                     await canal.enviar(notificacao)
-            except Exception as exc:  # noqa: BLE001 - erro transitório no canal preserva retry SQS
+            except Exception as exc:  # noqa: BLE001 - erro transitório libera claim e preserva retry SQS
+                await self._idempotency.liberar_processamento(evento.event_id, claim_token)
                 m.erros_transitorios += 1
                 logger.error(
                     "Falha transitória ao despachar notificação (event_id=%s fila=%s): %s — "
-                    "mensagem mantida na fila para retry/DLQ",
+                    "claim liberado e mensagem mantida na fila para retry/DLQ",
                     evento.event_id,
                     fila,
                     exc,
                 )
                 return ResultadoProcessamento.ERRO_TRANSITORIO
 
-            await self._idempotency.marcar_processado(
+            await self._idempotency.confirmar_processado(
                 evento.event_id,
+                claim_token,
                 ttl_segundos=self._idempotency_ttl,
             )
             m.processadas += 1

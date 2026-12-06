@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from unittest.mock import AsyncMock
@@ -173,3 +174,32 @@ async def test_correlacao_recuperada_de_message_attributes_quando_ausente_no_bod
     res = await processor.processar_mensagem(fila="caixanamao-pedidos-criados", mensagem_sqs=msg)
     assert res is ResultadoProcessamento.PROCESSADO
     assert historico.listar()[0].correlation_id == corr_attr
+
+
+async def test_idempotencia_atomica_sob_concorrencia_entre_dois_processadores() -> None:
+    """Regressão do review do PR #71: duas entregas simultâneas do mesmo event_id enviam só 1x."""
+    store = InMemoryIdempotencyStore()
+    enviadas: list[str] = []
+
+    class CanalLento:
+        async def enviar(self, notificacao) -> None:
+            # Simula latência de I/O (ex.: webhook) durante o envio
+            await asyncio.sleep(0.05)
+            enviadas.append(notificacao.event_id)
+
+    proc_a = EventProcessor(idempotency=store, channels=[CanalLento()])
+    proc_b = EventProcessor(idempotency=store, channels=[CanalLento()])
+
+    event_id = str(uuid.uuid4())
+    msg = montar_msg_pedido_criado(event_id=event_id)
+
+    res_a, res_b = await asyncio.gather(
+        proc_a.processar_mensagem(fila="caixanamao-pedidos-criados", mensagem_sqs=msg),
+        proc_b.processar_mensagem(fila="caixanamao-pedidos-criados", mensagem_sqs=msg),
+    )
+
+    assert {res_a, res_b} == {
+        ResultadoProcessamento.PROCESSADO,
+        ResultadoProcessamento.DUPLICADO,
+    }
+    assert enviadas == [event_id]

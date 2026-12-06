@@ -66,6 +66,7 @@ def criar_runtime_padrao() -> RuntimeNotificacoes:
         idempotency=idempotency,
         channels=canais,
         limiar_estoque_baixo=settings.limiar_estoque_baixo,
+        idempotency_processing_ttl_segundos=settings.idempotency_processing_ttl_segundos,
         idempotency_ttl_segundos=settings.idempotency_ttl_segundos,
         metricas=metricas,
     )
@@ -77,6 +78,7 @@ def criar_runtime_padrao() -> RuntimeNotificacoes:
             endpoint_url=settings.aws_endpoint_url,
             aws_access_key_id=settings.aws_access_key_id,
             aws_secret_access_key=settings.aws_secret_access_key,
+            aws_session_token=settings.aws_session_token,
             wait_time_seconds=settings.sqs_wait_time_seconds,
             auto_create_queues=settings.sqs_auto_create_queues,
         )

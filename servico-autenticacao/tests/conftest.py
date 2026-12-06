@@ -15,6 +15,12 @@ from collections.abc import AsyncGenerator
 os.environ.setdefault("JWT_SECRET", "secret-de-teste-nao-usar-em-producao")
 os.environ.setdefault("SENHA_BCRYPT_ROUNDS", "4")
 os.environ.setdefault("CORS_ALLOWED_ORIGINS", "https://pwa.exemplo.com,http://localhost:3000")
+os.environ.setdefault("OAUTH_REDIRECT_URI", "https://pwa.exemplo.com/")
+os.environ.setdefault(
+    "OAUTH_ALLOWED_REDIRECT_URIS",
+    "https://pwa.exemplo.com/,http://localhost:3000/",
+)
+os.environ.setdefault("INTERNAL_AUDIT_TOKEN", "internal-audit-test")
 
 import jwt  # noqa: E402
 import pytest  # noqa: E402
@@ -72,6 +78,37 @@ def configuracao_de_teste(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "senha_bcrypt_rounds", 4)
     monkeypatch.setattr(settings, "access_token_expire_minutes", 15)
     monkeypatch.setattr(settings, "refresh_token_expire_days", 7)
+    monkeypatch.setattr(settings, "oauth_provider", "google")
+    monkeypatch.setattr(settings, "oauth_client_id", "")
+    monkeypatch.setattr(settings, "oauth_client_secret", "")
+    monkeypatch.setattr(settings, "oauth_google_client_id", "google-client-teste")
+    monkeypatch.setattr(settings, "oauth_google_client_secret", "google-secret-teste")
+    monkeypatch.setattr(settings, "oauth_github_client_id", "github-client-teste")
+    monkeypatch.setattr(settings, "oauth_github_client_secret", "github-secret-teste")
+    monkeypatch.setattr(settings, "oauth_redirect_uri", "https://pwa.exemplo.com/")
+    monkeypatch.setattr(
+        settings,
+        "oauth_allowed_redirect_uris",
+        "https://pwa.exemplo.com/,http://localhost:3000/",
+    )
+    monkeypatch.setattr(settings, "oauth_admin_emails", "")
+    monkeypatch.setattr(settings, "oauth_state_ttl_segundos", 600)
+    monkeypatch.setattr(settings, "internal_audit_token", "internal-audit-test")
+    monkeypatch.setattr(
+        settings,
+        "oauth_google_authorize_url",
+        "https://accounts.google.com/o/oauth2/v2/auth",
+    )
+    monkeypatch.setattr(settings, "oauth_google_token_url", "https://oauth2.googleapis.com/token")
+    monkeypatch.setattr(
+        settings,
+        "oauth_google_userinfo_url",
+        "https://openidconnect.googleapis.com/v1/userinfo",
+    )
+    monkeypatch.setattr(settings, "oauth_github_authorize_url", "https://github.com/login/oauth/authorize")
+    monkeypatch.setattr(settings, "oauth_github_token_url", "https://github.com/login/oauth/access_token")
+    monkeypatch.setattr(settings, "oauth_github_userinfo_url", "https://api.github.com/user")
+    monkeypatch.setattr(settings, "oauth_github_emails_url", "https://api.github.com/user/emails")
 
 
 @pytest_asyncio.fixture

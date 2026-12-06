@@ -105,6 +105,7 @@ class WebhookChannel:
     async def enviar(self, notificacao: Notificacao) -> None:
         headers = {
             "Content-Type": "application/json",
+            "X-Event-ID": notificacao.event_id,
             "X-Correlation-ID": notificacao.correlation_id,
             "X-Request-ID": notificacao.request_id,
         }

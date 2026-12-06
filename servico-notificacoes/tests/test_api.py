@@ -83,6 +83,7 @@ async def test_webhook_channel_propaga_headers_e_falha_em_503() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         capturado["url"] = str(request.url)
+        capturado["event_id"] = request.headers.get("X-Event-ID")
         capturado["corr"] = request.headers.get("X-Correlation-ID")
         capturado["req"] = request.headers.get("X-Request-ID")
         if capturado.get("falhar"):
@@ -104,6 +105,7 @@ async def test_webhook_channel_propaga_headers_e_falha_em_503() -> None:
         canal = WebhookChannel("https://hooks.exemplo.local/alertas", http_client=client)
         await canal.enviar(notif)
         assert capturado["url"] == "https://hooks.exemplo.local/alertas"
+        assert capturado["event_id"] == notif.event_id
         assert capturado["corr"] == notif.correlation_id
         assert capturado["req"] == notif.request_id
 

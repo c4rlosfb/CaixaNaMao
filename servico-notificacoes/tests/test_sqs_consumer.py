@@ -216,3 +216,39 @@ def test_boto3_adapter_nao_cria_fila_automaticamente_em_aws_real(monkeypatch) ->
     with pytest.raises(ClientError):
         adapter.obter_ou_garantir_url("fila-real")
     fake_boto.create_queue.assert_not_called()
+
+
+def test_boto3_adapter_aws_real_usa_iam_role_ou_session_token(monkeypatch) -> None:
+    """Regressão do review do PR #71: endpoint vazio não injeta 'test' e suporta AWS_SESSION_TOKEN."""
+    chamadas: list[dict[str, Any]] = []
+
+    def _fake_client(service, **kwargs):
+        chamadas.append(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr("app.sqs_consumer.boto3.client", _fake_client)
+
+    # 1. Endpoint vazio + credenciais 'test' -> delega para IAM Role (sem chaves dummy)
+    Boto3SQSAdapter(
+        region_name="us-east-1",
+        endpoint_url="",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    assert "endpoint_url" not in chamadas[0]
+    assert "aws_access_key_id" not in chamadas[0]
+    assert "aws_secret_access_key" not in chamadas[0]
+    assert "aws_session_token" not in chamadas[0]
+
+    # 2. AWS Academy Sandbox (credenciais temporárias com AWS_SESSION_TOKEN)
+    Boto3SQSAdapter(
+        region_name="us-east-1",
+        endpoint_url="",
+        aws_access_key_id="ASIAEXAMPLE",
+        aws_secret_access_key="SECRETEXAMPLE",
+        aws_session_token="SESSIONTOKENEXAMPLE",
+    )
+    assert "endpoint_url" not in chamadas[1]
+    assert chamadas[1]["aws_access_key_id"] == "ASIAEXAMPLE"
+    assert chamadas[1]["aws_secret_access_key"] == "SECRETEXAMPLE"
+    assert chamadas[1]["aws_session_token"] == "SESSIONTOKENEXAMPLE"

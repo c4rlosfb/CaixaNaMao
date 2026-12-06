@@ -62,10 +62,12 @@ class Boto3SQSAdapter:
         endpoint_url: str | None = None,
         aws_access_key_id: str | None = None,
         aws_secret_access_key: str | None = None,
+        aws_session_token: str | None = None,
         wait_time_seconds: int = 10,
         auto_create_queues: bool = True,
     ) -> None:
-        self._endpoint_url = endpoint_url
+        endpoint_limpo = endpoint_url.strip() if endpoint_url else None
+        self._endpoint_url = endpoint_limpo or None
         self._auto_create_queues = auto_create_queues
 
         kwargs: dict[str, Any] = {
@@ -77,18 +79,22 @@ class Boto3SQSAdapter:
                 retries={"max_attempts": 2, "mode": "standard"},
             ),
         }
-        if endpoint_url:
-            kwargs["endpoint_url"] = endpoint_url
+        if self._endpoint_url:
+            kwargs["endpoint_url"] = self._endpoint_url
             kwargs["aws_access_key_id"] = aws_access_key_id or "test"
             kwargs["aws_secret_access_key"] = aws_secret_access_key or "test"
         elif (
             aws_access_key_id
             and aws_secret_access_key
             and aws_access_key_id != "test"
+            and aws_secret_access_key != "test"
         ):
-            # Em AWS real sem credenciais explícitas, delega à IAM Role da EC2.
+            # Em AWS real: aceita credenciais explícitas (incl. AWS Academy AWS_SESSION_TOKEN);
+            # quando ausentes, delega automaticamente à IAM Role da instância EC2.
             kwargs["aws_access_key_id"] = aws_access_key_id
             kwargs["aws_secret_access_key"] = aws_secret_access_key
+            if aws_session_token:
+                kwargs["aws_session_token"] = aws_session_token
 
         self._client = boto3.client("sqs", **kwargs)
 

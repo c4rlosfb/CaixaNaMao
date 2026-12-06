@@ -2,8 +2,8 @@
 # =============================================================================
 # Provisionamento idempotente das filas AWS SQS (ou LocalStack) — Issue #19.
 #
-# Cria as filas Standard definidas no ADR-005 com Dead Letter Queues (DLQ),
-# retenção de 4 dias (345600s) e maxReceiveCount=3:
+# Cria (ou atualiza atributos de) as filas Standard definidas no ADR-005 com
+# Dead Letter Queues (DLQ), retenção de 4 dias (345600s) e maxReceiveCount=3:
 #   - caixanamao-pedidos-criados      (+ caixanamao-pedidos-criados-dlq)
 #   - caixanamao-estoque-atualizado   (+ caixanamao-estoque-atualizado-dlq)
 #
@@ -84,13 +84,29 @@ if ! command -v aws >/dev/null 2>&1; then
     exit 1
 fi
 
+garantir_fila() {
+    local nome="$1"
+    local attrs_json="$2"
+    local url
+
+    if url="$("${AWS_ARGS[@]}" get-queue-url --queue-name "${nome}" --query 'QueueUrl' --output text 2>/dev/null)"; then
+        "${AWS_ARGS[@]}" set-queue-attributes \
+            --queue-url "${url}" \
+            --attributes "${attrs_json}" >/dev/null
+    else
+        url="$("${AWS_ARGS[@]}" create-queue \
+            --queue-name "${nome}" \
+            --attributes "${attrs_json}" \
+            --query 'QueueUrl' --output text)"
+    fi
+    printf '%s' "${url}"
+}
+
 for fila in "${FILAS[@]}"; do
     dlq="${fila}-dlq"
     echo "==> Garantindo DLQ: ${dlq}"
-    dlq_url="$("${AWS_ARGS[@]}" create-queue \
-        --queue-name "${dlq}" \
-        --attributes "MessageRetentionPeriod=${RETENCAO}" \
-        --query 'QueueUrl' --output text)"
+    dlq_attrs="{\"MessageRetentionPeriod\":\"${RETENCAO}\"}"
+    dlq_url="$(garantir_fila "${dlq}" "${dlq_attrs}")"
 
     dlq_arn="$("${AWS_ARGS[@]}" get-queue-attributes \
         --queue-url "${dlq_url}" \
@@ -100,10 +116,7 @@ for fila in "${FILAS[@]}"; do
     attrs_json="{\"MessageRetentionPeriod\":\"${RETENCAO}\",\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"${dlq_arn}\\\",\\\"maxReceiveCount\\\":\\\"${MAX_RECEIVE}\\\"}\"}"
 
     echo "==> Garantindo fila Standard: ${fila} (DLQ=${dlq_arn})"
-    queue_url="$("${AWS_ARGS[@]}" create-queue \
-        --queue-name "${fila}" \
-        --attributes "${attrs_json}" \
-        --query 'QueueUrl' --output text)"
+    queue_url="$(garantir_fila "${fila}" "${attrs_json}")"
     echo "    OK: ${queue_url}"
 done
 
