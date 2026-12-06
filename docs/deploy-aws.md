@@ -225,12 +225,15 @@ Para habilitar o login com **Google** ou **GitHub** no PWA com registro automát
    - **GitHub OAuth Apps:** *Settings → Developer settings → OAuth Apps → New OAuth App* → informe a URL do PWA em **Authorization callback URL**.
 2. **Configure o `.env` na EC2 (nunca commite segredos no Git):**
    ```dotenv
-   OAUTH_PROVIDER=google
-   OAUTH_CLIENT_ID=<seu-client-id>
-   OAUTH_CLIENT_SECRET=<seu-client-secret>
+   OAUTH_GOOGLE_CLIENT_ID=<seu-google-client-id>
+   OAUTH_GOOGLE_CLIENT_SECRET=<seu-google-client-secret>
+   OAUTH_GITHUB_CLIENT_ID=<seu-github-client-id>
+   OAUTH_GITHUB_CLIENT_SECRET=<seu-github-client-secret>
    OAUTH_REDIRECT_URI=https://<usuario>.github.io/CaixaNaMao/
+   OAUTH_ALLOWED_REDIRECT_URIS=https://localhost:8443/,http://localhost:8080/,https://<usuario>.github.io/CaixaNaMao/
    OAUTH_ADMIN_EMAILS=seu-email-admin@gmail.com
-   CORS_ALLOWED_ORIGINS=http://localhost:8080,https://<usuario>.github.io
+   OAUTH_DEFAULT_BARRACA_ID=aaaaaaaa-1111-1111-1111-111111111111
+   CORS_ALLOWED_ORIGINS=http://localhost:8080,https://localhost:8443,https://<usuario>.github.io
    ```
    *(O `INTERNAL_AUDIT_TOKEN` é gerado automaticamente pelo `scripts/deploy.sh` ao criar ou atualizar um `.env` sem esse token.)*
 3. **Atualize o AWS API Gateway** para rotear `/auth/*` e `GET /audit/acoes` para o `servico-autenticacao:8001` (mantendo `POST /audit/events` restrito à rede interna Docker) com CORS liberado para a origem do PWA:

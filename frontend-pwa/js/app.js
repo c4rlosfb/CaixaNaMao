@@ -1088,10 +1088,17 @@ async function carregarAuditoria(escopo) {
   }
 
   const prefixo = escopo === "admin" ? "audit-admin" : "audit-pdv";
+  const correlationIdFiltro = ($(`${prefixo}-filtro-cid`)?.value || "").trim();
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (correlationIdFiltro && !state.modoDemoLocal && !uuidRegex.test(correlationIdFiltro)) {
+    toast("Informe o UUID completo para filtrar por X-Correlation-ID.", "warning");
+    return;
+  }
+
   const filtros = {
     actor_email: $(`${prefixo}-filtro-email`)?.value || "",
     acao: $(`${prefixo}-filtro-acao`)?.value || "",
-    correlation_id: $(`${prefixo}-filtro-cid`)?.value || "",
+    correlation_id: correlationIdFiltro,
     limit: 50,
   };
 

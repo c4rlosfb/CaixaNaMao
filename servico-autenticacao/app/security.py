@@ -48,18 +48,23 @@ def queimar_tempo_senha(senha: str) -> None:
     verificar_senha(senha, _hash_dummy())
 
 
-def criar_access_token(usuario: Usuario) -> tuple[str, int]:
-    """Cria o access token com os claims de RBAC/multi-tenancy.
+def criar_access_token(usuario: Usuario, *, auth_method: str = "password") -> tuple[str, int]:
+    """Cria o access token com os claims de RBAC/multi-tenancy e identidade.
 
     Returns:
         (token, expires_in) — `expires_in` em segundos.
     """
     agora = utcnow()
     expira = agora + timedelta(minutes=settings.access_token_expire_minutes)
+    provider = usuario.oauth_provider or "local"
     payload = {
         "sub": str(usuario.id),
         "role": usuario.role,
         "barraca_id": str(usuario.barraca_id) if usuario.barraca_id else None,
+        "email": usuario.email,
+        "nome": usuario.nome,
+        "oauth_provider": provider,
+        "auth_method": auth_method,
         "iat": agora,
         "exp": expira,
         "jti": str(uuid.uuid4()),
