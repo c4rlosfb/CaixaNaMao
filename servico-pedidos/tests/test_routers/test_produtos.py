@@ -19,8 +19,11 @@ from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.main import STATIC_DIR, app
 from app.schemas.produto import CATALOGO_PRODUTOS
+from tests.conftest import make_test_token
 
 pytestmark = pytest.mark.asyncio
+
+AUTH_HEADERS = {"Authorization": f"Bearer {make_test_token()}"}
 
 
 # ---------------------------------------------------------------------------
@@ -28,8 +31,8 @@ pytestmark = pytest.mark.asyncio
 # ---------------------------------------------------------------------------
 
 async def test_listar_produtos_sucesso(client: AsyncClient) -> None:
-    """Verifica se GET /produtos retorna os 4 produtos do seed com saldos."""
-    response = await client.get("/produtos")
+    """Verifica se GET /produtos retorna os 4 produtos da Barraca 01 com saldos."""
+    response = await client.get("/produtos", headers=AUTH_HEADERS)
 
     assert response.status_code == 200
     produtos = response.json()
@@ -59,7 +62,7 @@ async def test_listar_produtos_sucesso(client: AsyncClient) -> None:
 async def test_get_produto_sucesso(client: AsyncClient) -> None:
     """Verifica a consulta unitária de produto existente."""
     coxinha_id = "11111111-1111-1111-1111-111111111111"
-    response = await client.get(f"/produtos/{coxinha_id}")
+    response = await client.get(f"/produtos/{coxinha_id}", headers=AUTH_HEADERS)
 
     assert response.status_code == 200
     data = response.json()
@@ -74,7 +77,7 @@ async def test_get_produto_sucesso(client: AsyncClient) -> None:
 async def test_get_produto_nao_encontrado(client: AsyncClient) -> None:
     """Verifica erro 404 para ID inexistente no catálogo."""
     id_inexistente = uuid.uuid4()
-    response = await client.get(f"/produtos/{id_inexistente}")
+    response = await client.get(f"/produtos/{id_inexistente}", headers=AUTH_HEADERS)
 
     assert response.status_code == 404
     assert "não encontrado" in response.json()["detail"].lower()
@@ -87,7 +90,7 @@ async def test_listar_produtos_com_estoque_indisponivel(client: AsyncClient) -> 
     app.dependency_overrides[get_estoque_client] = lambda: mock_sem_estoque
 
     try:
-        response = await client.get("/produtos")
+        response = await client.get("/produtos", headers=AUTH_HEADERS)
         assert response.status_code == 200
         produtos = response.json()
         assert len(produtos) == 4
