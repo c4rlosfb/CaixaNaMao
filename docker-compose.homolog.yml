@@ -1,61 +1,110 @@
 # =============================================================================
-# Override de HOMOLOGAÇÃO (nuvem / EC2)
+# Override de HOMOLOGAÇÃO (nuvem / EC2 t3.micro — 1 GB RAM + 2 GB Swap)
 #
 #   docker compose -f docker-compose.yml -f docker-compose.homolog.yml up -d --build
 #   (ou simplesmente: bash scripts/deploy.sh)
 #
-# Objetivo: deixar público SÓ o servico-pedidos (8000). PostgreSQL, Redis,
-# LocalStack e o gRPC do estoque passam a escutar apenas no loopback da máquina —
-# seguem acessíveis para diagnóstico e para a suíte de integração rodando na
-# própria instância, mas não pela internet.
+# Objetivo (ADR-010 / Issue #54):
+#   1. Isolar estritamente em 127.0.0.1 os bancos (5432/5433), Redis (6379),
+#      LocalStack (4566) e servico-estoque (50051/8002);
+#   2. Expor externamente apenas as portas HTTP de borda (8000 pedidos,
+#      8001 autenticacao e 8080 frontend-pwa em nginx:alpine);
+#   3. Aplicar limites de memória (`mem_limit`), tuning leve do PostgreSQL/Redis
+#      e `--workers 1` no Uvicorn para evitar OOM Killer na EC2 t3.micro.
 #
 # `!override` substitui a lista de portas do arquivo base em vez de concatenar
-# (requer Compose >= 2.24). Sem ele, o Compose manteria as portas do arquivo base
-# publicadas em 0.0.0.0 e o override não teria efeito prático.
-#
-# `restart: unless-stopped` é a política de nuvem: se a instância reiniciar, a
-# stack volta sozinha, sem depender de alguém rodar o deploy na mão. O arquivo base
-# (desenvolvimento) fica sem política de restart de propósito.
+# (requer Compose >= 2.24).
 # =============================================================================
 
 services:
   servico-pedidos:
     restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - sh
+      - -c
+      - 'set -e; if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1'
     environment:
       # Em homologação (porta 8000 pública), desabilita flags de demo e restringe CORS.
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-https://localhost:8443,https://caixanamao.duckdns.org}"
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-false}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-false}
       PERMITIR_CATALOGO_PUBLICO_DEMO: ${PERMITIR_CATALOGO_PUBLICO_DEMO:-false}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
     ports: !override
-      # Única porta pública: é a que está liberada no Security Group.
       - "0.0.0.0:8000:8000"
 
   servico-estoque:
     restart: unless-stopped
+    mem_limit: 224m
     environment:
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-false}
     ports: !override
       - "127.0.0.1:50051:50051" # gRPC — usado pela suíte de integração na máquina
-      - "127.0.0.1:8002:8002" # health do estoque — diagnóstico
+      - "127.0.0.1:8002:8002"   # health do estoque — diagnóstico
 
   # Autenticação: pública porque o API Gateway (#15) encaminha /auth e /auth/*
-  # para :8001. É a segunda porta aberta no Security Group (§3.2) — o restante
-  # da stack segue em loopback.
+  # para :8001.
   servico-autenticacao:
     restart: unless-stopped
+    mem_limit: 224m
+    command:
+      - sh
+      - -c
+      - 'set -e; if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; if [ "$${RUN_SEED_AUTH:-true}" != "false" ]; then python -m app.seed; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1'
     ports: !override
       - "0.0.0.0:8001:8001"
 
+  # PWA estático em nginx:alpine (~5-10 MB RAM, zero Node.js em runtime — ADR-010).
+  # Publicado apenas em loopback (127.0.0.1:8081) para evitar exposição HTTP pura
+  # à internet e não colidir com edge-tls (8080/8443) do docker-compose.tls.yml (#18).
+  frontend-pwa:
+    restart: unless-stopped
+    mem_limit: 32m
+    ports: !override
+      - "127.0.0.1:8081:80"
+
   postgres:
     restart: unless-stopped
+    mem_limit: 256m
+    # Preserva todas as flags de replicação física (ADR-007 / docs/replicacao-postgres.md)
+    # e aplica tuning leve de memória para a t3.micro
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - wal_keep_size=512MB
+      - -c
+      - max_slot_wal_keep_size=2GB
+      - -c
+      - hot_standby=on
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=50
     ports: !override
       - "127.0.0.1:5432:5432"
 
-  # Réplica hot standby (Sprint 3 / issue #11). Só escuta no loopback da
-  # instância: é para leitura/diagnóstico e para uma eventual promoção manual.
+  # Réplica hot standby (Sprint 3 / issue #11). Só escuta no loopback da instância.
   postgres-replica:
     restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - postgres
+      - -c
+      - listen_addresses=*
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=50
     ports: !override
       - "127.0.0.1:5433:5432"
 
@@ -65,10 +114,15 @@ services:
 
   redis:
     restart: unless-stopped
+    mem_limit: 64m
+    # ADR-004: Redis armazena locks distribuídos (lock:estoque:*). Nunca usar eviction
+    # LRU; `noeviction` garante fail-closed sob pressão de memória sem despejar locks ativos.
+    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "noeviction"]
     ports: !override
       - "127.0.0.1:6379:6379"
 
   localstack:
     restart: unless-stopped
+    mem_limit: 512m
     ports: !override
       - "127.0.0.1:4566:4566"

@@ -4,10 +4,8 @@ Uso:
     python -m app.seed
 
 As senhas vêm de `SEED_ADMIN_SENHA` / `SEED_BARRACA_SENHA` (ver `.env.example`).
-Rodar de novo não altera senhas existentes: cria o que falta (chaveado pelo
-`login` único) e realinha de forma idempotente o UUID das barracas de demo
-(`barraca01` / `barraca02`) em bancos semeados antes da adoção dos UUIDs
-canônicos compartilhados com `estoque_db`.
+Rodar de novo não altera senhas existentes: apenas cria o que falta, chaveado
+pelo `login` único.
 """
 
 from __future__ import annotations
@@ -33,8 +31,8 @@ BARRACAS_SEED: tuple[tuple[str, str], ...] = (
 
 # UUIDs canônicos compartilhados com `scripts/seed_dev.sql`,
 # `servico-estoque/app/tenancy.py`, `servico-pedidos/app/tenancy.py` e
-# `frontend-pwa/js/mock_backend.js` para que o `barraca_id` emitido no JWT
-# coincida com o estoque inicial de cada barraca.
+# `frontend-pwa/js/mock_backend.js`. Sem eles, o `barraca_id` emitido no JWT
+# apontaria para um tenant diferente do catálogo/estoque inicial.
 BARRACA_IDS_SEED: dict[str, uuid.UUID] = {
     "barraca01": uuid.UUID("aaaaaaaa-1111-1111-1111-111111111111"),
     "barraca02": uuid.UUID("bbbbbbbb-2222-2222-2222-222222222222"),
@@ -47,57 +45,48 @@ async def _por_login(sessao: AsyncSession, login: str) -> Usuario | None:
     ).scalar_one_or_none()
 
 
-async def _realinhar_barraca_canonica(
-    sessao: AsyncSession,
-    usuario: Usuario,
-    nome_padrao: str,
-    barraca_id_canonico: uuid.UUID,
-) -> bool:
-    """Realinha `barracas.id` e `usuarios.barraca_id` para o UUID canônico.
+async def _alinhar_barraca_existente(
+    sessao: AsyncSession, login: str, usuario: Usuario
+) -> None:
+    """Move uma barraca demo antiga para o UUID canônico sem trocar a senha.
 
-    Mantém `usuario.id`, `usuario.senha_hash`, `usuario.ativo`, `barraca.ativa`
-    e eventuais `refresh_tokens` (FK em `usuarios.id`), sem exigir `ON UPDATE
-    CASCADE` na FK `usuarios.barraca_id -> barracas.id`.
+    Bancos criados antes da Sprint 5 têm UUIDs aleatórios em `barracas`; depois
+    que o estoque passou a usar os UUIDs canônicos (`aaaa...`/`bbbb...`), o JWT
+    apontaria para um tenant sem estoque. A reconciliação é idempotente: cria o
+    tenant canônico se necessário, move todos os usuários e remove o antigo.
     """
-    antiga_id = usuario.barraca_id
-    if antiga_id == barraca_id_canonico:
-        return False
+    destino_id = BARRACA_IDS_SEED.get(login)
+    if destino_id is None or usuario.barraca_id is None:
+        return
 
-    antiga_barraca = await sessao.get(Barraca, antiga_id) if antiga_id is not None else None
-    barraca_canonica = await sessao.get(Barraca, barraca_id_canonico)
-    if barraca_canonica is None:
-        barraca_canonica = Barraca(
-            id=barraca_id_canonico,
-            nome=antiga_barraca.nome if antiga_barraca is not None else nome_padrao,
-            ativa=antiga_barraca.ativa if antiga_barraca is not None else True,
+    atual = await sessao.get(Barraca, usuario.barraca_id)
+    if atual is None or atual.id == destino_id:
+        return
+
+    destino = await sessao.get(Barraca, destino_id)
+    if destino is None:
+        destino = Barraca(
+            id=destino_id,
+            nome=atual.nome,
+            ativa=atual.ativa,
+            criado_em=atual.criado_em,
         )
-        sessao.add(barraca_canonica)
+        sessao.add(destino)
         await sessao.flush()
+    elif atual.ativa and not destino.ativa:
+        destino.ativa = True
 
-    if antiga_id is not None:
-        await sessao.execute(
-            update(Usuario)
-            .where(Usuario.barraca_id == antiga_id)
-            .values(barraca_id=barraca_id_canonico)
-        )
-    usuario.barraca_id = barraca_id_canonico
-    await sessao.flush()
-
-    if antiga_barraca is not None:
-        await sessao.delete(antiga_barraca)
-        await sessao.flush()
-
-    logger.info(
-        "Barraca '%s' realinhada para UUID canônico %s (anterior: %s)",
-        usuario.login,
-        barraca_id_canonico,
-        antiga_id,
+    await sessao.execute(
+        update(Usuario).where(Usuario.barraca_id == atual.id).values(barraca_id=destino.id)
     )
-    return True
+    await sessao.flush()
+    await sessao.delete(atual)
+    await sessao.flush()
+    logger.info("Barraca %s realinhada para o UUID canônico %s", login, destino.id)
 
 
 async def executar_seed(sessao: AsyncSession) -> list[str]:
-    """Cria o que falta, realinha barracas legadas e devolve os logins criados."""
+    """Cria o que falta e devolve os logins criados nesta execução."""
     criados: list[str] = []
 
     if await _por_login(sessao, settings.seed_admin_login) is None:
@@ -108,37 +97,22 @@ async def executar_seed(sessao: AsyncSession) -> list[str]:
                 senha_hash=hash_senha(settings.seed_admin_senha),
                 role="ADMIN",
                 barraca_id=None,
+                oauth_provider="local",
                 ativo=True,
             )
         )
         criados.append(settings.seed_admin_login)
 
     for nome, login in BARRACAS_SEED:
-        barraca_id_canonico = BARRACA_IDS_SEED.get(login)
-        usuario_existente = await _por_login(sessao, login)
-        if usuario_existente is not None:
-            if barraca_id_canonico is not None:
-                await _realinhar_barraca_canonica(
-                    sessao,
-                    usuario=usuario_existente,
-                    nome_padrao=nome,
-                    barraca_id_canonico=barraca_id_canonico,
-                )
+        existente = await _por_login(sessao, login)
+        if existente is not None:
+            await _alinhar_barraca_existente(sessao, login, existente)
             continue
 
-        barraca = (
-            await sessao.get(Barraca, barraca_id_canonico)
-            if barraca_id_canonico is not None
-            else None
-        )
-        if barraca is None:
-            barraca = (
-                Barraca(id=barraca_id_canonico, nome=nome, ativa=True)
-                if barraca_id_canonico is not None
-                else Barraca(nome=nome, ativa=True)
-            )
-            sessao.add(barraca)
-            await sessao.flush()
+        barraca_id = BARRACA_IDS_SEED.get(login)
+        barraca = Barraca(id=barraca_id, nome=nome, ativa=True) if barraca_id else Barraca(nome=nome, ativa=True)
+        sessao.add(barraca)
+        await sessao.flush()
 
         sessao.add(
             Usuario(
@@ -147,6 +121,7 @@ async def executar_seed(sessao: AsyncSession) -> list[str]:
                 senha_hash=hash_senha(settings.seed_barraca_senha),
                 role="BARRACA",
                 barraca_id=barraca.id,
+                oauth_provider="local",
                 ativo=True,
             )
         )

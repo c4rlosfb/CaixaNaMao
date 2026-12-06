@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -35,6 +35,11 @@ class TokenResponse(BaseModel):
     expires_in: int
     role: Role
     barraca_id: uuid.UUID | None
+    nome: str | None = None
+    email: str | None = None
+    oauth_provider: str | None = None
+    auth_method: str | None = None
+    nome_barraca: str | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -62,6 +67,10 @@ class MeResponse(BaseModel):
     barraca_id: uuid.UUID | None
     barraca_nome: str | None
     barraca_ativa: bool | None
+    email: str | None = None
+    oauth_provider: str | None = None
+    auth_method: str = "password"
+    avatar_url: str | None = None
 
 
 class BarracaCreate(BaseModel):
@@ -112,3 +121,111 @@ class MensagemResponse(BaseModel):
     """Resposta simples de confirmação."""
 
     mensagem: str
+
+
+# ---------------------------------------------------------------------------
+# OAuth 2.0 / PKCE (issue #62)
+# ---------------------------------------------------------------------------
+
+OAuthProvider = Literal["google", "github"]
+AuditOAuthProvider = Literal["google", "github", "local"]
+ServicoOrigem = Literal["servico-autenticacao", "servico-pedidos", "servico-estoque"]
+
+
+class OAuthLoginResponse(BaseModel):
+    """URL de autorização do provedor + state que o PWA deve guardar."""
+
+    authorization_url: str
+    state: str
+    provider: OAuthProvider
+    expires_in: int
+
+
+class OAuthCallbackRequest(BaseModel):
+    """Callback do provedor: code + state + verifier PKCE.
+
+    `redirect_uri` é opcional porque o servidor usa a URI que ficou gravada
+    junto ao state; quando enviada, precisa ser exatamente a mesma.
+    """
+
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=16, max_length=128)
+    code_verifier: str = Field(
+        min_length=43,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9\-._~]+$",
+    )
+    redirect_uri: str | None = Field(default=None, max_length=500)
+
+
+# ---------------------------------------------------------------------------
+# Auditoria (issue #62)
+# ---------------------------------------------------------------------------
+
+
+class AuditEventCreate(BaseModel):
+    """Evento enviado pelos microsserviços ao endpoint interno de auditoria."""
+
+    usuario_id: uuid.UUID | None = None
+    actor_email: str | None = Field(default=None, max_length=320)
+    actor_nome: str | None = Field(default=None, max_length=120)
+    oauth_provider: AuditOAuthProvider | None = None
+    role: Role | None = None
+    barraca_id: uuid.UUID | None = None
+    terminal_id: uuid.UUID | None = None
+    servico_origem: ServicoOrigem
+    acao: str = Field(min_length=1, max_length=60)
+    recurso_tipo: str | None = Field(default=None, max_length=40)
+    recurso_id: str | None = Field(default=None, max_length=120)
+    detalhes: dict[str, Any] = Field(default_factory=dict)
+    correlation_id: uuid.UUID | None = None
+    request_id: uuid.UUID | None = None
+    ip_origem: str | None = Field(default=None, max_length=45)
+    sucesso: bool = True
+
+
+class AuditEventResponse(BaseModel):
+    """Confirmação de ingestão de um evento de auditoria."""
+
+    id: uuid.UUID
+    criado_em: datetime
+    sucesso: bool
+
+
+class AuditLogResponse(BaseModel):
+    """Item da trilha de auditoria exposto ao PWA/ADMIN."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    usuario_id: uuid.UUID | None
+    actor_email: str | None
+    actor_nome: str | None
+    oauth_provider: str | None
+    role: str | None
+    barraca_id: uuid.UUID | None
+    terminal_id: uuid.UUID | None
+    servico_origem: str
+    acao: str
+    recurso_tipo: str | None
+    recurso_id: str | None
+    detalhes: dict[str, Any]
+    correlation_id: uuid.UUID | None
+    request_id: uuid.UUID | None
+    ip_origem: str | None
+    sucesso: bool
+    criado_em: datetime
+    # Campos derivados para a tabela do PWA (#64); o contrato canônico é
+    # `sucesso`/`recurso_tipo`/`recurso_id`.
+    status: str
+    recurso: str | None
+    auth_method: str
+
+
+class AuditLogListResponse(BaseModel):
+    """Lista paginada de eventos; `itens` é o nome consumido pelo PWA."""
+
+    total: int
+    limit: int
+    offset: int
+    itens: list[AuditLogResponse]

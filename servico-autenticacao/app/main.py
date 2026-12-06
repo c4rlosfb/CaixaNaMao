@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.db import dispose_engine
-from app.routers import admin, auth
+from app.routers import admin, audit, auth, oauth
 from app.telemetry import CorrelationMiddleware, configurar_logging
 
 configurar_logging(settings.log_level)
@@ -30,8 +30,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="CaixaNaMão — Serviço de Autenticação",
     description=(
-        "Autenticação com JWT (RBAC ADMIN/BARRACA), multi-tenancy por barraca "
-        "e gestão de credenciais pelo login mestre."
+        "Autenticação com JWT (RBAC ADMIN/BARRACA), OAuth 2.0 com PKCE, "
+        "multi-tenancy por barraca e trilha de auditoria append-only."
     ),
     version="0.1.0",
     docs_url="/docs",
@@ -56,7 +56,9 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(oauth.router)
 app.include_router(admin.router)
+app.include_router(audit.router)
 
 
 @app.get("/health", tags=["health"], summary="Health check")

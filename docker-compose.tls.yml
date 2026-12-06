@@ -64,6 +64,7 @@ services:
     environment:
       # Origens HTTPS do PWA (preflight CORS). Ajuste via .env se o host mudar.
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://localhost:8443,https://caixanamao.duckdns.org}
+      PERMITIR_CATALOGO_PUBLICO_DEMO: ${PERMITIR_CATALOGO_PUBLICO_DEMO:-false}
 
   servico-autenticacao:
     ports: !override
