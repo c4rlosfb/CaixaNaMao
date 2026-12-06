@@ -86,6 +86,31 @@ export const api = {
   checkHealth: () => request("GET", "/health"),
   login: (login, senha) => request("POST", "/auth/login", { login, senha }),
   getMe: () => request("GET", "/auth/me"),
+  oauthIniciarLogin: (provider, { codeChallenge, redirectUri }) => {
+    const params = new URLSearchParams({
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+      redirect_uri: redirectUri,
+    });
+    return request("GET", `/auth/oauth/${encodeURIComponent(provider)}/login?${params.toString()}`);
+  },
+  oauthCallback: (provider, { code, state, codeVerifier, redirectUri }) =>
+    request("POST", `/auth/oauth/${encodeURIComponent(provider)}/callback`, {
+      code,
+      state,
+      code_verifier: codeVerifier,
+      redirect_uri: redirectUri,
+    }),
+  listarAuditoria: (filtros = {}) => {
+    const params = new URLSearchParams();
+    for (const [chave, valor] of Object.entries(filtros)) {
+      if (valor !== null && valor !== undefined && String(valor).trim() !== "") {
+        params.set(chave, String(valor).trim());
+      }
+    }
+    const qs = params.toString();
+    return request("GET", `/audit/acoes${qs ? `?${qs}` : ""}`);
+  },
   listarProdutos: () => request("GET", "/produtos"),
   listarCotasTerminal: (terminalId) => request("GET", `/estoque/cotas/${terminalId}`),
   alocarCota: (terminalId, itens) =>
