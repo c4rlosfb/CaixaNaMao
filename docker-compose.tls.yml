@@ -14,8 +14,9 @@
 #
 # Este overlay:
 #   - adiciona a borda TLS (portas 8080 -> HTTP/redirect, 8443 -> HTTPS);
-#   - recolhe servico-pedidos/servico-autenticacao para 127.0.0.1, de modo que
-#     NENHUM cliente consiga falar HTTP puro com eles de fora (o único caminho
+#   - recolhe servico-pedidos/servico-autenticacao/servico-estoque e o
+#     diagnóstico do servico-notificacoes para 127.0.0.1, de modo que nenhum
+#     cliente consiga falar HTTP puro com os backends de fora (o único caminho
 #     externo passa a ser TLS na borda);
 #   - libera o CORS do servico-autenticacao para as origens HTTPS do PWA.
 # =============================================================================
@@ -48,11 +49,13 @@ services:
     restart: unless-stopped
     healthcheck:
       # Healthcheck pelo listener HTTP (não depende de certificado confiável).
+      # 127.0.0.1 explícito: `localhost` pode resolver para ::1 e o nginx abaixo
+      # escuta IPv4 no container, fazendo o healthcheck falhar sem necessidade.
       test:
         - CMD-SHELL
-        - wget -q -O /dev/null http://localhost/edge-health || exit 1
+        - wget -q -O /dev/null http://127.0.0.1/edge-health || exit 1
       interval: 10s
-      timeout: 5s
+      timeout: 3s
       retries: 5
       start_period: 5s
 
@@ -66,9 +69,27 @@ services:
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://localhost:8443,https://caixanamao.duckdns.org}
       PERMITIR_CATALOGO_PUBLICO_DEMO: ${PERMITIR_CATALOGO_PUBLICO_DEMO:-false}
 
+  servico-estoque:
+    ports: !override
+      - "127.0.0.1:50051:50051"
+      - "127.0.0.1:8002:8002"
+
   servico-autenticacao:
     ports: !override
       - "127.0.0.1:8001:8001"
     environment:
       # Origens HTTPS do PWA (preflight CORS). Ajuste via .env se o host mudar.
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://localhost:8443,https://caixanamao.duckdns.org}
+
+  # O edge-tls publica a porta 8080; o container estático do PWA não pode
+  # publicar a mesma porta na stack local. Ele continua disponível apenas em
+  # loopback (diagnóstico), enquanto o PWA de produção/demonstração é servido
+  # pelo próprio edge em 8443.
+  frontend-pwa:
+    ports: !override
+      - "127.0.0.1:8081:80"
+
+  # Diagnóstico do consumidor SQS também não deve ficar público na borda TLS.
+  servico-notificacoes:
+    ports: !override
+      - "127.0.0.1:8003:8003"

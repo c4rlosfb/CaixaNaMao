@@ -267,6 +267,20 @@ O `servico-notificacoes` consome `caixanamao-pedidos-criados` e `caixanamao-esto
 
 Após o término da execução do script, realize os testes para comprovar a conclusão da issue:
 
+### 6.0 Gate local de orquestração Docker
+
+Antes de subir a stack, valide todas as combinações de compose (base, homologação,
+TLS, demo e combinações) e a existência dos bind mounts:
+
+```bash
+bash scripts/validar_orquestracao_docker.sh
+```
+
+O comando falha se houver porta publicada em conflito, serviço essencial ausente,
+bind mount inexistente ou divergência nas listas de deploy/systemd. Use
+`--build` para incluir também o build das imagens da stack base. O detalhamento
+está em [`docs/revisao-orquestracao-docker.md`](./revisao-orquestracao-docker.md).
+
 ### 6.1 Teste 1: Verificação Externa de Borda (Máquina Local)
 Da sua estação de trabalho (fora da AWS):
 ```bash
