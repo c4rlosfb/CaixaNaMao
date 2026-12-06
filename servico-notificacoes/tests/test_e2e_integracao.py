@@ -1,5 +1,13 @@
-"""Testes E2E de integração SQS (produtores -> SQS -> servico-notificacoes),
+"""Testes E2E de integração SQS (servico-pedidos -> SQS -> servico-notificacoes),
 paridade do compose de homologação e idempotência de `scripts/configurar_sqs.sh`.
+
+Nota de isolamento de dependências:
+- O E2E do produtor `servico-pedidos` roda aqui porque `SQSClient` usa apenas
+  dependências já declaradas em `servico-notificacoes/requirements-dev.txt`
+  (`boto3`, `pydantic-settings`, `starlette`).
+- O E2E do produtor `servico-estoque` (`SQSEventPublisher` -> `servico-notificacoes`)
+  mora em `servico-estoque/tests/test_event_publisher.py`, onde `grpcio` é
+  dependência declarada do serviço, evitando acoplamento de venvs.
 """
 
 from __future__ import annotations
@@ -30,9 +38,9 @@ RAIZ_REPO = Path(__file__).resolve().parents[2]
 class _FakeBotoSQSBroker:
     """Broker SQS em memória compatível com a interface `boto3.client('sqs')`.
 
-    Permite exercitar produtores reais (`servico-pedidos`, `servico-estoque`) e o
-    consumidor real (`Boto3SQSAdapter` + `SQSConsumerWorker`) ponta a ponta com
-    `AWS_ENDPOINT_URL=""` e credenciais AWS Academy / IAM Role sem rede externa.
+    Permite exercitar produtor (`servico-pedidos`) e consumidor (`Boto3SQSAdapter` +
+    `SQSConsumerWorker`) ponta a ponta com `AWS_ENDPOINT_URL=""` e credenciais
+    AWS Academy / IAM Role sem rede externa.
     """
 
     def __init__(self, filas: list[str]) -> None:
@@ -87,7 +95,7 @@ class _FakeBotoSQSBroker:
 
 @contextlib.contextmanager
 def _carregar_modulo_de_servico(servico_dir: Path, modulo_nome: str):
-    """Importa um módulo de outro serviço sem poluir `sys.modules['app']`."""
+    """Importa um módulo de outro serviço restaurando `sys.modules['app']` mesmo em erro."""
     salvos = {
         k: v for k, v in sys.modules.items() if k == "app" or k.startswith("app.")
     }
@@ -107,14 +115,11 @@ def _carregar_modulo_de_servico(servico_dir: Path, modulo_nome: str):
         sys.modules.update(salvos)
 
 
-async def test_e2e_pedidos_e_estoque_para_notificacoes_em_aws_real(monkeypatch) -> None:
-    """E2E real: servico-pedidos e servico-estoque -> SQS -> servico-notificacoes
-    com AWS_ENDPOINT_URL vazio, credenciais AWS Academy (pedidos + consumidor)
-    e IAM Role sem chaves 'test' (estoque).
+async def test_e2e_pedidos_para_notificacoes_em_aws_real(monkeypatch) -> None:
+    """E2E real: servico-pedidos -> SQS -> servico-notificacoes com AWS_ENDPOINT_URL
+    vazio e credenciais temporárias AWS Academy (AWS_SESSION_TOKEN) + IAM Role.
     """
-    broker = _FakeBotoSQSBroker(
-        ["caixanamao-pedidos-criados", "caixanamao-estoque-atualizado"]
-    )
+    broker = _FakeBotoSQSBroker(["caixanamao-pedidos-criados"])
     chamadas_boto: list[tuple[str, dict[str, Any]]] = []
 
     def _registrar_boto(origem: str):
@@ -152,34 +157,7 @@ async def test_e2e_pedidos_e_estoque_para_notificacoes_em_aws_real(monkeypatch) 
         )
         assert publicado is True
 
-    # 2. Produtor servico-estoque com AWS_ENDPOINT_URL="" e delegação IAM Role (sem 'test')
-    with _carregar_modulo_de_servico(
-        RAIZ_REPO / "servico-estoque", "app.clients.event_publisher"
-    ) as mod_estoque:
-        import boto3 as boto3_global
-
-        monkeypatch.setattr(boto3_global, "client", _registrar_boto("servico-estoque"))
-        produtor_estoque = mod_estoque.SQSEventPublisher(
-            queue_name="caixanamao-estoque-atualizado",
-            endpoint_url="",
-            region_name="us-east-1",
-            aws_access_key_id="",
-            aws_secret_access_key="",
-        )
-        corr_estoque = str(uuid.uuid4())
-        evento_estoque = mod_estoque.novo_evento_estoque_atualizado(
-            tipo_movimentacao="RESERVA",
-            item_id=item_id,
-            pedido_id=pedido_id,
-            quantidade=2,
-            quantidade_disponivel=1,
-            quantidade_reservada=2,
-            correlation_id=corr_estoque,
-        )
-        await produtor_estoque.publicar_estoque_atualizado(evento=evento_estoque)
-        await produtor_estoque.aguardar_publicacoes()
-
-    # 3. Consumidor servico-notificacoes com AWS_ENDPOINT_URL="" e AWS Academy Session Token
+    # 2. Consumidor servico-notificacoes com AWS_ENDPOINT_URL="" e AWS Academy Session Token
     monkeypatch.setattr("app.sqs_consumer.boto3.client", _registrar_boto("servico-notificacoes"))
     adapter = Boto3SQSAdapter(
         region_name="us-east-1",
@@ -198,38 +176,31 @@ async def test_e2e_pedidos_e_estoque_para_notificacoes_em_aws_real(monkeypatch) 
     worker = SQSConsumerWorker(
         adapter=adapter,
         processor=processor,
-        queues=["caixanamao-pedidos-criados", "caixanamao-estoque-atualizado"],
+        queues=["caixanamao-pedidos-criados"],
         wait_time_seconds=0,
     )
 
     n_pedidos = await worker.consumir_ciclo("caixanamao-pedidos-criados")
-    n_estoque = await worker.consumir_ciclo("caixanamao-estoque-atualizado")
 
     assert n_pedidos == 1
-    assert n_estoque == 1
-    assert len(broker.deletadas) == 2
+    assert len(broker.deletadas) == 1
 
-    # Verifica credenciais usadas por cada serviço (zero endpoint_url local, zero chaves 'test')
+    # Verifica credenciais usadas por produtor e consumidor (zero endpoint local, zero 'test')
     por_origem = dict(chamadas_boto)
-    for origem in ("servico-pedidos", "servico-estoque", "servico-notificacoes"):
+    for origem in ("servico-pedidos", "servico-notificacoes"):
         assert "endpoint_url" not in por_origem[origem]
         assert por_origem[origem]["region_name"] == "us-east-1"
+        assert por_origem[origem]["aws_access_key_id"] == "ASIAACADEMY123"
+        assert por_origem[origem]["aws_secret_access_key"] == "SECRETACADEMY123"
+        assert por_origem[origem]["aws_session_token"] == "TOKENACADEMY123"
 
-    assert por_origem["servico-pedidos"]["aws_session_token"] == "TOKENACADEMY123"
-    assert por_origem["servico-notificacoes"]["aws_session_token"] == "TOKENACADEMY123"
-    assert "aws_access_key_id" not in por_origem["servico-estoque"]
-    assert "aws_secret_access_key" not in por_origem["servico-estoque"]
-
-    # Verifica notificações reais geradas e correlação preservada
+    # Verifica notificação real gerada e correlação preservada
     notifs = historico.listar(limit=10)
-    assert len(notifs) == 2
-    por_tipo = {n.tipo.value: n for n in notifs}
-    assert "CONFIRMACAO_PEDIDO" in por_tipo
-    assert "ALERTA_ESTOQUE_BAIXO" in por_tipo
-    assert por_tipo["CONFIRMACAO_PEDIDO"].correlation_id == corr_pedido
-    assert por_tipo["CONFIRMACAO_PEDIDO"].detalhes["pedido_id"] == str(pedido_id)
-    assert por_tipo["ALERTA_ESTOQUE_BAIXO"].correlation_id == corr_estoque
-    assert por_tipo["ALERTA_ESTOQUE_BAIXO"].detalhes["item_id"] == str(item_id)
+    assert len(notifs) == 1
+    notif = notifs[0]
+    assert notif.tipo.value == "CONFIRMACAO_PEDIDO"
+    assert notif.correlation_id == corr_pedido
+    assert notif.detalhes["pedido_id"] == str(pedido_id)
 
 
 def test_compose_homolog_alinha_produtores_e_consumidor_para_aws_sqs_real() -> None:
@@ -247,7 +218,10 @@ def test_compose_homolog_alinha_produtores_e_consumidor_para_aws_sqs_real() -> N
         ),
     )
 
-    base = yaml.load((RAIZ_REPO / "docker-compose.yml").read_text(encoding="utf-8"), Loader=_ComposeLoader)
+    base = yaml.load(
+        (RAIZ_REPO / "docker-compose.yml").read_text(encoding="utf-8"),
+        Loader=_ComposeLoader,
+    )
     homolog = yaml.load(
         (RAIZ_REPO / "docker-compose.homolog.yml").read_text(encoding="utf-8"),
         Loader=_ComposeLoader,
@@ -300,7 +274,6 @@ log_file = Path(os.environ["FAKE_SQS_LOG"])
 state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
 
 args = sys.argv[1:]
-# Remove --region <r> e --endpoint-url <u?>
 i = 0
 region = "us-east-1"
 while i < len(args):
@@ -373,7 +346,6 @@ else:
     env = os.environ.copy()
     env["FAKE_SQS_STATE"] = str(estado_path)
     env["FAKE_SQS_LOG"] = str(log_path)
-    # Converte bin_dir para estilo POSIX quando rodando sob Git Bash no Windows
     bin_dir_env = str(bin_dir)
     if os.name == "nt" and len(bin_dir_env) >= 2 and bin_dir_env[1] == ":":
         drive = bin_dir_env[0].lower()
