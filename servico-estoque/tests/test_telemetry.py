@@ -303,3 +303,70 @@ async def test_grpc_interceptor_propaga_identidade_oauth_do_ator(
             assert any("operador@google.com (google)" in r.message for r in caplog.records)
     finally:
         await servidor.servidor.stop(grace=None)
+
+
+@pytest.mark.asyncio
+async def test_grpc_release_reserva_registra_ator_oauth_no_log(
+    session_factory, lock_manager, publisher, item_factory, caplog
+) -> None:
+    """Issue #63: ReleaseReserva também deve registrar item, pedido, barraca, status e ator."""
+    servidor = montar_servidor_grpc(
+        session_factory=session_factory,
+        lock_manager=lock_manager,
+        publisher=publisher,
+        host="127.0.0.1",
+        port=0,
+    )
+    await servidor.servidor.start()
+
+    item = await item_factory(quantidade=10)
+    pedido_id = str(uuid.uuid4())
+    cid = str(uuid.uuid4())
+    rid = str(uuid.uuid4())
+    actor_id = str(uuid.uuid4())
+    meta = (
+        (CORRELATION_ID_HEADER, cid),
+        (REQUEST_ID_HEADER, rid),
+        (ACTOR_ID_HEADER, actor_id),
+        (ACTOR_EMAIL_HEADER, "cancelador@github.com"),
+        (OAUTH_PROVIDER_HEADER, "github"),
+    )
+
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{servidor.porta}") as canal:
+            stub = estoque_pb2_grpc.EstoqueServiceStub(canal)
+            res_reserva = await stub.CheckAndReserve(
+                estoque_pb2.ReservaRequest(
+                    item_id=str(item.id),
+                    quantidade=2,
+                    pedido_id=pedido_id,
+                    request_uuid=rid,
+                ),
+                metadata=meta,
+            )
+            assert res_reserva.sucesso is True
+
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                chamada = stub.ReleaseReserva(
+                    estoque_pb2.ReleaseRequest(
+                        item_id=str(item.id),
+                        quantidade=2,
+                        pedido_id=pedido_id,
+                    ),
+                    metadata=meta,
+                )
+                res_release = await chamada
+                assert res_release.sucesso is True
+
+            trailing = dict(list(await chamada.trailing_metadata()))
+            assert trailing.get(ACTOR_ID_HEADER) == actor_id
+            assert any(
+                "RPC ReleaseReserva:" in r.message
+                and str(item.id) in r.message
+                and pedido_id in r.message
+                and "cancelador@github.com (github)" in r.message
+                for r in caplog.records
+            )
+    finally:
+        await servidor.servidor.stop(grace=None)

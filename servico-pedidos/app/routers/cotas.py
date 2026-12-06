@@ -67,21 +67,22 @@ async def alocar_cota(
     if not resultado.sucesso:
         raise_for_cota_status(resultado.status, resultado.mensagem)
 
-    audit.agendar_evento(
-        actor=current_user,
-        acao="COTA_ALOCADA",
-        recurso_tipo="cota",
-        recurso_id=str(payload.terminal_id),
-        barraca_id=current_user.barraca_id,
-        terminal_id=payload.terminal_id,
-        ip_origem=request.client.host if request.client else None,
-        detalhes={
-            "ttl_segundos": payload.ttl_segundos,
-            "itens": [
-                {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in payload.itens
-            ],
-        },
-    )
+    if resultado.status is not StatusCota.JA_PROCESSADO:
+        audit.agendar_evento(
+            actor=current_user,
+            acao="COTA_ALOCADA",
+            recurso_tipo="cota",
+            recurso_id=str(payload.terminal_id),
+            barraca_id=current_user.barraca_id,
+            terminal_id=payload.terminal_id,
+            ip_origem=request.client.host if request.client else None,
+            detalhes={
+                "ttl_segundos": payload.ttl_segundos,
+                "itens": [
+                    {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in payload.itens
+                ],
+            },
+        )
 
     return AlocarCotaResponse(
         sucesso=True,
@@ -148,21 +149,22 @@ async def devolver_cota(
     if not resultado.sucesso:
         raise_for_cota_status(resultado.status, resultado.mensagem)
 
-    audit.agendar_evento(
-        actor=current_user,
-        acao="COTA_DEVOLVIDA",
-        recurso_tipo="cota",
-        recurso_id=str(payload.terminal_id),
-        barraca_id=current_user.barraca_id,
-        terminal_id=payload.terminal_id,
-        ip_origem=request.client.host if request.client else None,
-        detalhes={
-            "devolucao_total": len(payload.itens) == 0,
-            "itens": [
-                {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in payload.itens
-            ],
-        },
-    )
+    if resultado.status is not StatusCota.JA_PROCESSADO:
+        audit.agendar_evento(
+            actor=current_user,
+            acao="COTA_DEVOLVIDA",
+            recurso_tipo="cota",
+            recurso_id=str(payload.terminal_id),
+            barraca_id=current_user.barraca_id,
+            terminal_id=payload.terminal_id,
+            ip_origem=request.client.host if request.client else None,
+            detalhes={
+                "devolucao_total": len(payload.itens) == 0,
+                "itens": [
+                    {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in payload.itens
+                ],
+            },
+        )
 
     return DevolverCotaResponse(
         sucesso=True,

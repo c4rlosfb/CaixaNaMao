@@ -28,6 +28,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Inicializa e encerra recursos compartilhados (canal gRPC, auditoria, pool do banco)."""
     logger.info("Iniciando servico-pedidos...")
+    if not settings.internal_audit_token.strip():
+        logger.warning(
+            "INTERNAL_AUDIT_TOKEN não configurado: eventos de auditoria em servico-pedidos "
+            "não serão enviados ao servico-autenticacao (defina INTERNAL_AUDIT_TOKEN no .env "
+            "ou execute scripts/deploy.sh)."
+        )
     client: EstoqueClient = get_estoque_client()
     audit: AuditClient = get_audit_client()
     yield

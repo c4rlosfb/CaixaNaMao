@@ -179,6 +179,14 @@ def criar_servicer(
             if resultado.status is StatusLiberacao.QUANTIDADE_INVALIDA:
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, resultado.mensagem)
 
+            logger.info(
+                "RPC ReleaseReserva: item=%s pedido=%s barraca=%s status=%s ator=%s",
+                item_id,
+                pedido_id,
+                barraca_id,
+                resultado.status.value,
+                _ator_log(),
+            )
             return estoque_pb2.ReleaseResponse(
                 sucesso=resultado.sucesso, mensagem=resultado.mensagem
             )

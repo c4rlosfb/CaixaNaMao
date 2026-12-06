@@ -134,28 +134,29 @@ async def criar_pedido(
     ] = None,
 ) -> PedidoResponse:
     assert current_user.barraca_id is not None
-    pedido = await service.criar_pedido(
+    pedido, criado_novo = await service.criar_pedido_com_status(
         vendedor_id=current_user.vendedor_id,
         payload=payload,
         idempotency_key=idempotency_key,
         barraca_id=current_user.barraca_id,
     )
-    audit.agendar_evento(
-        actor=current_user,
-        acao="PEDIDO_CRIADO",
-        recurso_tipo="pedido",
-        recurso_id=str(pedido.id),
-        barraca_id=pedido.barraca_id,
-        terminal_id=_terminal_uuid(x_terminal_id),
-        ip_origem=_ip_cliente(request),
-        detalhes={
-            "total": str(pedido.total),
-            "quantidade_itens": len(pedido.itens),
-            "itens": [
-                {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in pedido.itens
-            ],
-        },
-    )
+    if criado_novo:
+        audit.agendar_evento(
+            actor=current_user,
+            acao="PEDIDO_CRIADO",
+            recurso_tipo="pedido",
+            recurso_id=str(pedido.id),
+            barraca_id=pedido.barraca_id,
+            terminal_id=_terminal_uuid(x_terminal_id),
+            ip_origem=_ip_cliente(request),
+            detalhes={
+                "total": str(pedido.total),
+                "quantidade_itens": len(pedido.itens),
+                "itens": [
+                    {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in pedido.itens
+                ],
+            },
+        )
     return PedidoResponse.model_validate(pedido)
 
 

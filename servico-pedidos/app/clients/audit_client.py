@@ -77,6 +77,7 @@ class AuditClient:
         base_url: str | None = None,
         internal_token: str | None = None,
         timeout_segundos: float | None = None,
+        max_inflight: int | None = None,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._base_url = (base_url if base_url is not None else settings.auth_service_url).rstrip(
@@ -88,6 +89,8 @@ class AuditClient:
         self._timeout = (
             timeout_segundos if timeout_segundos is not None else settings.audit_timeout_segundos
         )
+        limite = max_inflight if max_inflight is not None else settings.audit_max_inflight
+        self._max_inflight = max(1, limite)
         self._external_client = http_client
         self._owned_client: httpx.AsyncClient | None = None
 
@@ -152,38 +155,39 @@ class AuditClient:
         sucesso: bool = True,
     ) -> bool:
         """Envia o evento ao `servico-autenticacao` (fail-open: nunca propaga exceção)."""
-        token = (self._internal_token or settings.internal_audit_token).strip()
-        payload = self.montar_payload(
-            actor=actor,
-            acao=acao,
-            recurso_tipo=recurso_tipo,
-            recurso_id=recurso_id,
-            barraca_id=barraca_id,
-            terminal_id=terminal_id,
-            detalhes=detalhes,
-            correlation_id=correlation_id,
-            request_id=request_id,
-            ip_origem=ip_origem,
-            sucesso=sucesso,
-        )
-        if not token:
-            logger.debug(
-                "Auditoria interna desabilitada (INTERNAL_AUDIT_TOKEN vazio): acao=%s recurso=%s",
-                acao,
-                recurso_id,
-            )
-            return False
-
-        headers = {
-            "Content-Type": "application/json",
-            "X-Internal-Audit-Token": token,
-        }
-        if payload["correlation_id"]:
-            headers["X-Correlation-ID"] = str(payload["correlation_id"])
-        if payload["request_id"]:
-            headers["X-Request-ID"] = str(payload["request_id"])
-
         try:
+            token = (self._internal_token or settings.internal_audit_token).strip()
+            if not token:
+                logger.debug(
+                    "Auditoria interna desabilitada (INTERNAL_AUDIT_TOKEN vazio): acao=%s recurso=%s",
+                    acao,
+                    recurso_id,
+                )
+                return False
+
+            payload = self.montar_payload(
+                actor=actor,
+                acao=acao,
+                recurso_tipo=recurso_tipo,
+                recurso_id=recurso_id,
+                barraca_id=barraca_id,
+                terminal_id=terminal_id,
+                detalhes=detalhes,
+                correlation_id=correlation_id,
+                request_id=request_id,
+                ip_origem=ip_origem,
+                sucesso=sucesso,
+            )
+
+            headers = {
+                "Content-Type": "application/json",
+                "X-Internal-Audit-Token": token,
+            }
+            if payload["correlation_id"]:
+                headers["X-Correlation-ID"] = str(payload["correlation_id"])
+            if payload["request_id"]:
+                headers["X-Request-ID"] = str(payload["request_id"])
+
             client = self._obter_http_client()
             resp = await client.post(
                 f"{self._base_url}/audit/events",
@@ -218,15 +222,36 @@ class AuditClient:
             )
             return False
 
-    def agendar_evento(self, **kwargs: Any) -> None:
-        """Agenda emissão em background sem bloquear a resposta HTTP da venda."""
-        if "correlation_id" not in kwargs or kwargs["correlation_id"] is None:
-            kwargs["correlation_id"] = get_correlation_id()
-        if "request_id" not in kwargs or kwargs["request_id"] is None:
-            kwargs["request_id"] = get_request_id()
-        tarefa = asyncio.create_task(self.registrar_evento(**kwargs))
-        _tarefas_auditoria.add(tarefa)
-        tarefa.add_done_callback(_tarefas_auditoria.discard)
+    def agendar_evento(self, **kwargs: Any) -> bool:
+        """Agenda emissão em background sem bloquear a resposta HTTP da venda.
+
+        Aplica limite de tarefas em voo (`_max_inflight`) para evitar crescimento
+        ilimitado de memória sob sobrecarga ou lentidão do coletor (fail-open).
+        """
+        try:
+            if len(_tarefas_auditoria) >= self._max_inflight:
+                logger.warning(
+                    "Fila de tarefas de auditoria saturada (%d/%d); evento descartado fail-open: acao=%s",
+                    len(_tarefas_auditoria),
+                    self._max_inflight,
+                    kwargs.get("acao", "-"),
+                )
+                return False
+            if "correlation_id" not in kwargs or kwargs["correlation_id"] is None:
+                kwargs["correlation_id"] = get_correlation_id()
+            if "request_id" not in kwargs or kwargs["request_id"] is None:
+                kwargs["request_id"] = get_request_id()
+            tarefa = asyncio.create_task(self.registrar_evento(**kwargs))
+            _tarefas_auditoria.add(tarefa)
+            tarefa.add_done_callback(_tarefas_auditoria.discard)
+            return True
+        except Exception as exc:  # noqa: BLE001 - agendamento também é fail-open
+            logger.warning(
+                "Falha ao agendar tarefa de auditoria (acao=%s): %s",
+                kwargs.get("acao", "-"),
+                exc,
+            )
+            return False
 
     async def close(self) -> None:
         await aguardar_auditorias()

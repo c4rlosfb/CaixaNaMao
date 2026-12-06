@@ -86,21 +86,22 @@ async def revogar_cota_terminal_admin(
     if not resultado.sucesso:
         raise_for_cota_status(resultado.status, resultado.mensagem)
 
-    audit.agendar_evento(
-        actor=admin_user,
-        acao="COTA_REVOGADA_ADMIN",
-        recurso_tipo="cota",
-        recurso_id=str(terminal_id),
-        barraca_id=barraca_id,
-        terminal_id=terminal_id,
-        ip_origem=request.client.host if request.client else None,
-        detalhes={
-            "motivo": "REVOGACAO_ADMIN",
-            "admin_usuario_id": str(admin_user.vendedor_id),
-            "admin_email": admin_user.actor_email,
-            "terminal_id": str(terminal_id),
-        },
-    )
+    if resultado.status is not StatusCota.JA_PROCESSADO:
+        audit.agendar_evento(
+            actor=admin_user,
+            acao="COTA_REVOGADA_ADMIN",
+            recurso_tipo="cota",
+            recurso_id=str(terminal_id),
+            barraca_id=barraca_id,
+            terminal_id=terminal_id,
+            ip_origem=request.client.host if request.client else None,
+            detalhes={
+                "motivo": "REVOGACAO_ADMIN",
+                "admin_usuario_id": str(admin_user.vendedor_id),
+                "admin_email": admin_user.actor_email,
+                "terminal_id": str(terminal_id),
+            },
+        )
 
     return DevolverCotaResponse(
         sucesso=True,
