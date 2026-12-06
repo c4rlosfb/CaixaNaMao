@@ -653,8 +653,8 @@ function bindEventos() {
         barraca_id: data.barraca_id || null,
         nome_barraca: nomeBarraca || (data.role === "ADMIN" ? "Login Mestre (ADMIN)" : login),
         login,
-        actor_nome: data.actor_nome || nomeBarraca || login,
-        actor_email: data.actor_email || null,
+        actor_nome: data.actor_nome || data.nome || nomeBarraca || login,
+        actor_email: data.actor_email || data.email || null,
         oauth_provider: data.oauth_provider || null,
         auth_method: data.auth_method || "password",
       };
@@ -1029,10 +1029,12 @@ function renderizarTabelaAuditoria(escopo, itens) {
       const dataHora = ev.criado_em ? new Date(ev.criado_em).toLocaleString("pt-BR") : "—";
       const nome = ev.actor_nome || ev.usuario_nome || ev.actor_email || "Sistema";
       const email = ev.actor_email || ev.usuario_email || "";
-      const provedorBadge =
-        ev.auth_method === "oauth2" || ev.oauth_provider
-          ? `<span class="badge badge-oauth">OAuth: ${esc(formatarProvedorOAuth(ev.oauth_provider))}</span>`
-          : `<span class="badge">Local</span>`;
+      const isOAuth =
+        ev.auth_method === "oauth2" ||
+        (Boolean(ev.oauth_provider) && String(ev.oauth_provider).toLowerCase() !== "local");
+      const provedorBadge = isOAuth
+        ? `<span class="badge badge-oauth">OAuth: ${esc(formatarProvedorOAuth(ev.oauth_provider))}</span>`
+        : `<span class="badge">Local</span>`;
       const barracaTxt = ev.barraca_id ? esc(String(ev.barraca_id).slice(0, 8)) + "…" : "Global";
       const terminalTxt = ev.terminal_id ? ` / TID ${esc(String(ev.terminal_id).slice(0, 8))}` : "";
       // Contrato Issue #62 usa `sucesso: boolean` (fallback para `status` textual)
