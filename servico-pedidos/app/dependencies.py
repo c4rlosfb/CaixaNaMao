@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.jwt import TokenPayload, decode_token
 from app.db import AsyncSessionFactory
+from app.telemetry import set_actor_context
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
@@ -35,13 +36,19 @@ _bearer_opcional = HTTPBearer(auto_error=False)
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(_bearer)],
 ) -> TokenPayload:
-    """Valida o Bearer JWT localmente (HS256) e retorna o payload do token.
+    """Valida o Bearer JWT localmente (HS256), propaga o ator e retorna o payload.
 
     Raises:
         HTTPException 401: token expirado ou inválido.
         HTTPException 403: header Authorization ausente.
     """
-    return decode_token(credentials.credentials)
+    user = decode_token(credentials.credentials)
+    set_actor_context(
+        actor_id=str(user.vendedor_id),
+        actor_email=user.actor_email,
+        oauth_provider=user.oauth_provider,
+    )
+    return user
 
 
 async def get_optional_user(
@@ -50,7 +57,13 @@ async def get_optional_user(
     """Retorna o payload do JWT quando o header Authorization está presente, ou None."""
     if credentials is None:
         return None
-    return decode_token(credentials.credentials)
+    user = decode_token(credentials.credentials)
+    set_actor_context(
+        actor_id=str(user.vendedor_id),
+        actor_email=user.actor_email,
+        oauth_provider=user.oauth_provider,
+    )
+    return user
 
 
 async def require_barraca(

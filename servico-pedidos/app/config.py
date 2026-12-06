@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     circuit_breaker_falhas_limite: int = 5
     circuit_breaker_reset_segundos: float = 30.0
 
+    # --- Auditoria OAuth serviço-a-serviço (ADR-011 / issue #63) ---
+    auth_service_url: str = "http://servico-autenticacao:8001"
+    internal_audit_token: str = ""
+    audit_timeout_segundos: float = 2.0
+    audit_max_inflight: int = 256
+
     # --- CORS (PWA em HTTPS + localhost) ---
     # Lista separada por vírgula; "*" mantém dev/testes abertos e em produção
     # restringe-se via CORS_ALLOWED_ORIGINS (ex.: https://caixanamao.duckdns.org).

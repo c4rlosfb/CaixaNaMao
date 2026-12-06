@@ -150,7 +150,7 @@ if [ ! -f .env ]; then
     echo "    .env criado (não versionado). Para trocar valores: edite .env e rode de novo."
 else
     echo "==> usando o .env existente"
-    if ! grep -Eq '^INTERNAL_AUDIT_TOKEN=.+' .env; then
+    if ! grep -Eq '^INTERNAL_AUDIT_TOKEN=[[:space:]]*[^[:space:]]+' .env; then
         NOVO_AUDIT_TOKEN="$(gerar_segredo)"
         if grep -q '^INTERNAL_AUDIT_TOKEN=' .env; then
             sed -i "s|^INTERNAL_AUDIT_TOKEN=.*|INTERNAL_AUDIT_TOKEN=${NOVO_AUDIT_TOKEN}|" .env

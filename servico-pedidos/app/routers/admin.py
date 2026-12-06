@@ -2,7 +2,7 @@
 
 Permite inspecionar todas as cotas ativas de uma barraca e revogar
 forçadamente a cota de um aparelho perdido ou sem bateria (Escrow Recovery,
-ADR-008 e ADR-009 — issue #52).
+ADR-008 e ADR-009 — issue #52 e #63), com auditoria explícita do ADMIN.
 """
 
 from __future__ import annotations
@@ -10,9 +10,10 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Request, status
 
 from app.auth.jwt import TokenPayload
+from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, StatusCota, get_estoque_client
 from app.dependencies import require_admin
 from app.schemas.cota import DevolverCotaResponse, ListarCotasResponse
@@ -26,6 +27,7 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 
 AdminDep = Annotated[TokenPayload, Depends(require_admin)]
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
+AuditDep = Annotated[AuditClient, Depends(get_audit_client)]
 
 
 @router.get(
@@ -62,8 +64,10 @@ async def listar_cotas_barraca_admin(
 async def revogar_cota_terminal_admin(
     barraca_id: uuid.UUID,
     terminal_id: uuid.UUID,
-    _admin: AdminDep,
+    request: Request,
+    admin_user: AdminDep,
     estoque: EstoqueDep,
+    audit: AuditDep,
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -81,6 +85,23 @@ async def revogar_cota_terminal_admin(
     )
     if not resultado.sucesso:
         raise_for_cota_status(resultado.status, resultado.mensagem)
+
+    if resultado.status is not StatusCota.JA_PROCESSADO:
+        audit.agendar_evento(
+            actor=admin_user,
+            acao="COTA_REVOGADA_ADMIN",
+            recurso_tipo="cota",
+            recurso_id=str(terminal_id),
+            barraca_id=barraca_id,
+            terminal_id=terminal_id,
+            ip_origem=request.client.host if request.client else None,
+            detalhes={
+                "motivo": "REVOGACAO_ADMIN",
+                "admin_usuario_id": str(admin_user.vendedor_id),
+                "admin_email": admin_user.actor_email,
+                "terminal_id": str(terminal_id),
+            },
+        )
 
     return DevolverCotaResponse(
         sucesso=True,

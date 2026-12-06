@@ -24,12 +24,19 @@ from app.clients.event_publisher import SQSEventPublisher, novo_evento_estoque_a
 from app.grpc_server.server import montar_servidor_grpc
 from app.health import criar_app_health
 from app.telemetry import (
+    ACTOR_EMAIL_HEADER,
+    ACTOR_ID_HEADER,
     CORRELATION_ID_HEADER,
     CORRELATION_ID_HTTP_HEADER,
+    OAUTH_PROVIDER_HEADER,
     REQUEST_ID_HEADER,
     CorrelationLogFilter,
+    actor_scope,
     correlation_scope,
+    get_actor_email,
+    get_actor_id,
     get_correlation_id,
+    get_oauth_provider,
     get_request_id,
     validar_ou_gerar_uuid,
     validar_uuid,
@@ -238,3 +245,128 @@ def test_evento_estoque_atualizado_inclui_correlation_e_message_attributes() -> 
     attrs = call_kwargs["MessageAttributes"]
     assert attrs["correlation_id"]["StringValue"] == cid
     assert attrs["request_id"]["StringValue"] == rid
+
+
+@pytest.mark.asyncio
+async def test_grpc_interceptor_propaga_identidade_oauth_do_ator(
+    session_factory, lock_manager, publisher, item_factory, caplog
+) -> None:
+    """Issue #63: metadados x-actor-id/x-actor-email/x-oauth-provider entram no contexto e logs."""
+    servidor = montar_servidor_grpc(
+        session_factory=session_factory,
+        lock_manager=lock_manager,
+        publisher=publisher,
+        host="127.0.0.1",
+        port=0,
+    )
+    await servidor.servidor.start()
+
+    item = await item_factory(quantidade=10)
+    cid = str(uuid.uuid4())
+    rid = str(uuid.uuid4())
+    actor_id = str(uuid.uuid4())
+
+    # Valida escopo e filtro de log diretamente
+    filtro = CorrelationLogFilter()
+    rec = logging.LogRecord("estoque", logging.INFO, __file__, 1, "msg", (), None)
+    with actor_scope(actor_id=actor_id, actor_email="operador@google.com", oauth_provider="google"):
+        assert get_actor_id() == actor_id
+        assert get_actor_email() == "operador@google.com"
+        assert get_oauth_provider() == "google"
+        filtro.filter(rec)
+        assert rec.actor == "operador@google.com"
+
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{servidor.porta}") as canal:
+            stub = estoque_pb2_grpc.EstoqueServiceStub(canal)
+            with caplog.at_level(logging.INFO):
+                chamada = stub.CheckAndReserve(
+                    estoque_pb2.ReservaRequest(
+                        item_id=str(item.id),
+                        quantidade=1,
+                        pedido_id=str(uuid.uuid4()),
+                        request_uuid=rid,
+                    ),
+                    metadata=(
+                        (CORRELATION_ID_HEADER, cid),
+                        (REQUEST_ID_HEADER, rid),
+                        (ACTOR_ID_HEADER, actor_id),
+                        (ACTOR_EMAIL_HEADER, "operador@google.com"),
+                        (OAUTH_PROVIDER_HEADER, "google"),
+                    ),
+                )
+                resposta = await chamada
+                assert resposta.sucesso is True
+
+            trailing = dict(list(await chamada.trailing_metadata()))
+            assert trailing.get(ACTOR_ID_HEADER) == actor_id
+            assert any("operador@google.com (google)" in r.message for r in caplog.records)
+    finally:
+        await servidor.servidor.stop(grace=None)
+
+
+@pytest.mark.asyncio
+async def test_grpc_release_reserva_registra_ator_oauth_no_log(
+    session_factory, lock_manager, publisher, item_factory, caplog
+) -> None:
+    """Issue #63: ReleaseReserva também deve registrar item, pedido, barraca, status e ator."""
+    servidor = montar_servidor_grpc(
+        session_factory=session_factory,
+        lock_manager=lock_manager,
+        publisher=publisher,
+        host="127.0.0.1",
+        port=0,
+    )
+    await servidor.servidor.start()
+
+    item = await item_factory(quantidade=10)
+    pedido_id = str(uuid.uuid4())
+    cid = str(uuid.uuid4())
+    rid = str(uuid.uuid4())
+    actor_id = str(uuid.uuid4())
+    meta = (
+        (CORRELATION_ID_HEADER, cid),
+        (REQUEST_ID_HEADER, rid),
+        (ACTOR_ID_HEADER, actor_id),
+        (ACTOR_EMAIL_HEADER, "cancelador@github.com"),
+        (OAUTH_PROVIDER_HEADER, "github"),
+    )
+
+    try:
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{servidor.porta}") as canal:
+            stub = estoque_pb2_grpc.EstoqueServiceStub(canal)
+            res_reserva = await stub.CheckAndReserve(
+                estoque_pb2.ReservaRequest(
+                    item_id=str(item.id),
+                    quantidade=2,
+                    pedido_id=pedido_id,
+                    request_uuid=rid,
+                ),
+                metadata=meta,
+            )
+            assert res_reserva.sucesso is True
+
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                chamada = stub.ReleaseReserva(
+                    estoque_pb2.ReleaseRequest(
+                        item_id=str(item.id),
+                        quantidade=2,
+                        pedido_id=pedido_id,
+                    ),
+                    metadata=meta,
+                )
+                res_release = await chamada
+                assert res_release.sucesso is True
+
+            trailing = dict(list(await chamada.trailing_metadata()))
+            assert trailing.get(ACTOR_ID_HEADER) == actor_id
+            assert any(
+                "RPC ReleaseReserva:" in r.message
+                and str(item.id) in r.message
+                and pedido_id in r.message
+                and "cancelador@github.com (github)" in r.message
+                for r in caplog.records
+            )
+    finally:
+        await servidor.servidor.stop(grace=None)

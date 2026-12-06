@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.db import dispose_engine
@@ -25,11 +26,19 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Inicializa e encerra recursos compartilhados (canal gRPC, pool do banco)."""
+    """Inicializa e encerra recursos compartilhados (canal gRPC, auditoria, pool do banco)."""
     logger.info("Iniciando servico-pedidos...")
+    if not settings.internal_audit_token.strip():
+        logger.warning(
+            "INTERNAL_AUDIT_TOKEN não configurado: eventos de auditoria em servico-pedidos "
+            "não serão enviados ao servico-autenticacao (defina INTERNAL_AUDIT_TOKEN no .env "
+            "ou execute scripts/deploy.sh)."
+        )
     client: EstoqueClient = get_estoque_client()
+    audit: AuditClient = get_audit_client()
     yield
     logger.info("Encerrando servico-pedidos...")
+    await audit.close()
     await client.close()
     # Fecha o pool do SQLAlchemy (sem isso as conexões ficam até o processo morrer).
     await dispose_engine()

@@ -1,8 +1,10 @@
 """Validação local de JWT (HS256) — sem chamada de rede ao servico-autenticacao.
 
-Decisão de arquitetura: ADR-001 + ADR-008 + docs/arquitetura.md §6.
+Decisão de arquitetura: ADR-001 + ADR-008 + ADR-011 + docs/arquitetura.md §6.
 O segredo compartilhado é injetado via variável de ambiente JWT_SECRET.
-Extrai `sub`, `role` (ADMIN | BARRACA) e `barraca_id` para isolamento multi-tenant.
+Extrai `sub`, `role` (ADMIN | BARRACA), `barraca_id` e as claims de identidade
+OAuth (`email`, `nome`, `oauth_provider`, `auth_method`) com retrocompatibilidade
+para tokens locais/legados.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from app.config import settings
 from app.tenancy import BARRACA_PADRAO_ID
 
 ROLES_VALIDAS = frozenset({"ADMIN", "BARRACA"})
+OAUTH_PROVIDERS_VALIDOS = frozenset({"google", "github", "local"})
+AUTH_METHODS_VALIDOS = frozenset({"oauth2", "password"})
 
 
 class TokenPayload:
@@ -49,11 +53,38 @@ class TokenPayload:
         else:
             self.barraca_id = uuid.UUID(str(raw_barraca_id))
 
+        # Claims de identidade OAuth (Issue #62 / #63) com fallback seguro.
+        raw_email = kwargs.get("email")
+        self.actor_email: str | None = (
+            str(raw_email).strip() if isinstance(raw_email, str) and raw_email.strip() else None
+        )
+        raw_nome = kwargs.get("nome")
+        self.actor_nome: str | None = (
+            str(raw_nome).strip() if isinstance(raw_nome, str) and raw_nome.strip() else None
+        )
+
+        raw_provider = kwargs.get("oauth_provider")
+        if isinstance(raw_provider, str) and raw_provider.strip().lower() in OAUTH_PROVIDERS_VALIDOS:
+            self.oauth_provider: str = raw_provider.strip().lower()
+        else:
+            self.oauth_provider = "local"
+
+        raw_method = kwargs.get("auth_method")
+        if isinstance(raw_method, str) and raw_method.strip().lower() in AUTH_METHODS_VALIDOS:
+            self.auth_method: str = raw_method.strip().lower()
+        else:
+            self.auth_method = "oauth2" if self.oauth_provider in ("google", "github") else "password"
+
         self.extra = kwargs
 
     @property
     def is_admin(self) -> bool:
         return self.role == "ADMIN"
+
+    @property
+    def actor_label(self) -> str:
+        """Identificador amigável do operador para logs estruturados."""
+        return self.actor_email or str(self.vendedor_id)
 
 
 def decode_token(token: str) -> TokenPayload:

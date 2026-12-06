@@ -126,7 +126,27 @@ class PedidoService:
         idempotency_key: str | None = None,
         barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
     ) -> Pedido:
+        """Wrapper retrocompatível de `criar_pedido_com_status`."""
+        pedido, _ = await self.criar_pedido_com_status(
+            vendedor_id=vendedor_id,
+            payload=payload,
+            idempotency_key=idempotency_key,
+            barraca_id=barraca_id,
+        )
+        return pedido
+
+    async def criar_pedido_com_status(
+        self,
+        vendedor_id: uuid.UUID,
+        payload: PedidoCreate,
+        idempotency_key: str | None = None,
+        barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
+    ) -> tuple[Pedido, bool]:
         """Fluxo completo de criação de pedido online (arquitetura §3.2).
+
+        Retorna `(pedido, criado_novo)` onde `criado_novo=False` indica replay
+        idempotente (mesma `Idempotency-Key`), permitindo evitar eventos de
+        auditoria duplicados.
 
         1. Valida itens (feito nos schemas Pydantic)
         2. Reserva estoque via gRPC para cada item (com isolamento por `barraca_id`)
@@ -147,7 +167,7 @@ class PedidoService:
                 logger.info(
                     "Retry idempotente do pedido %s (Idempotency-Key reapresentada)", pedido_id
                 )
-                return existente
+                return existente, False
 
         total = sum(
             (Decimal(str(item.preco_unitario)) * item.quantidade for item in payload.itens),
@@ -204,7 +224,7 @@ class PedidoService:
                 and existente.barraca_id == barraca_id
             ):
                 logger.info("Pedido %s criado por requisição concorrente (idempotente)", pedido_id)
-                return existente
+                return existente, False
             await self._release_all(reservas_feitas, barraca_id=barraca_id)
             logger.error("Falha de integridade ao persistir o pedido %s: %s", pedido_id, exc)
             raise HTTPException(
@@ -247,7 +267,7 @@ class PedidoService:
             vendedor_id,
             barraca_id,
         )
-        return pedido
+        return pedido, True
 
     async def sincronizar_offline(
         self,

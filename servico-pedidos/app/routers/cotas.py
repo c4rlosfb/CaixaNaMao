@@ -1,8 +1,8 @@
-"""Router de cotas Escrow por terminal (ADR-008 e ADR-009 — issue #52).
+"""Router de cotas Escrow por terminal (ADR-008, ADR-009 — issue #52 e #63).
 
 Expõe alocação, consulta e devolução voluntária de cotas para operadores de
 barraca autenticados (`role == "BARRACA"`), sempre isolando pelo `barraca_id`
-do JWT.
+do JWT e registrando auditoria assíncrona das operações mutáveis.
 """
 
 from __future__ import annotations
@@ -10,9 +10,10 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Request, status
 
 from app.auth.jwt import TokenPayload
+from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, StatusCota, get_estoque_client
 from app.dependencies import require_barraca
 from app.schemas.cota import (
@@ -32,6 +33,7 @@ router = APIRouter(prefix="/estoque/cotas", tags=["cotas"])
 
 BarracaDep = Annotated[TokenPayload, Depends(require_barraca)]
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
+AuditDep = Annotated[AuditClient, Depends(get_audit_client)]
 
 
 @router.post(
@@ -42,8 +44,10 @@ EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
 )
 async def alocar_cota(
     payload: AlocarCotaRequest,
+    request: Request,
     current_user: BarracaDep,
     estoque: EstoqueDep,
+    audit: AuditDep,
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -62,6 +66,23 @@ async def alocar_cota(
     )
     if not resultado.sucesso:
         raise_for_cota_status(resultado.status, resultado.mensagem)
+
+    if resultado.status is not StatusCota.JA_PROCESSADO:
+        audit.agendar_evento(
+            actor=current_user,
+            acao="COTA_ALOCADA",
+            recurso_tipo="cota",
+            recurso_id=str(payload.terminal_id),
+            barraca_id=current_user.barraca_id,
+            terminal_id=payload.terminal_id,
+            ip_origem=request.client.host if request.client else None,
+            detalhes={
+                "ttl_segundos": payload.ttl_segundos,
+                "itens": [
+                    {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in payload.itens
+                ],
+            },
+        )
 
     return AlocarCotaResponse(
         sucesso=True,
@@ -105,8 +126,10 @@ async def listar_cotas_terminal(
 )
 async def devolver_cota(
     payload: DevolverCotaRequest,
+    request: Request,
     current_user: BarracaDep,
     estoque: EstoqueDep,
+    audit: AuditDep,
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -125,6 +148,23 @@ async def devolver_cota(
     )
     if not resultado.sucesso:
         raise_for_cota_status(resultado.status, resultado.mensagem)
+
+    if resultado.status is not StatusCota.JA_PROCESSADO:
+        audit.agendar_evento(
+            actor=current_user,
+            acao="COTA_DEVOLVIDA",
+            recurso_tipo="cota",
+            recurso_id=str(payload.terminal_id),
+            barraca_id=current_user.barraca_id,
+            terminal_id=payload.terminal_id,
+            ip_origem=request.client.host if request.client else None,
+            detalhes={
+                "devolucao_total": len(payload.itens) == 0,
+                "itens": [
+                    {"item_id": str(i.item_id), "quantidade": i.quantidade} for i in payload.itens
+                ],
+            },
+        )
 
     return DevolverCotaResponse(
         sucesso=True,
