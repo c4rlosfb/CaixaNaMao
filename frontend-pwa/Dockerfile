@@ -24,6 +24,7 @@ RUN test -f /dist/index.html \
     && test -f /dist/styles.css \
     && test -f /dist/js/app.js \
     && test -f /dist/js/db.js \
+    && test -f /dist/js/oauth.js \
     && test -f /dist/js/api.js \
     && test -f /dist/js/mock_backend.js \
     && test -f /dist/icons/icon-192.svg \

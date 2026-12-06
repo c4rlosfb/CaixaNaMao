@@ -47,9 +47,24 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">Acessar Terminal ou Painel ADMIN</h2>
-            <p class="card-subtitle">Login compartilhado por barraca ou credencial mestre ADMIN</p>
+            <p class="card-subtitle">Login OAuth 2.0 (PKCE) com rastreio de auditoria ou credencial local de contingência</p>
           </div>
         </div>
+
+        <!-- Login OAuth 2.0 (Authorization Code + PKCE S256 — Issue #64) -->
+        <div class="oauth-box">
+          <p class="oauth-label">Acesso recomendado com identidade auditável (OAuth 2.0 + PKCE)</p>
+          <div class="oauth-actions">
+            <button id="btn-oauth-google" type="button" class="btn btn-oauth">
+              🔐 Entrar com Google (OAuth 2.0)
+            </button>
+            <button id="btn-oauth-github" type="button" class="btn btn-oauth">
+              🔐 Entrar com GitHub (OAuth 2.0)
+            </button>
+          </div>
+        </div>
+
+        <div class="divider"><span>ou entrar com credencial local (contingência / offline)</span></div>
 
         <form id="form-login">
           <div class="form-group">
@@ -99,6 +114,12 @@
     <!-- TELA 2: PDV da Barraca (Operacao Online & Offline)                    -->
     <!-- ===================================================================== -->
     <section id="tela-pdv" class="hidden">
+      <div class="tabs">
+        <button id="tab-pdv-operacao" type="button" class="tab-btn active">🛒 PDV &amp; Fila Offline</button>
+        <button id="tab-pdv-auditoria" type="button" class="tab-btn">📋 Auditoria de Ações</button>
+      </div>
+
+      <div id="pdv-pane-operacao">
       <div class="card" style="margin-bottom:18px;">
         <div class="card-header">
           <div>
@@ -183,6 +204,61 @@
           </table>
         </div>
       </div>
+      </div>
+
+      <!-- Aba 2 do PDV: Auditoria de Acoes da Barraca (Issue #64) -->
+      <div id="pdv-pane-auditoria" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📋 Auditoria de Ações da Barraca</h2>
+            <p class="card-subtitle">
+              Histórico imutável das ações da sua barraca (<code>GET /audit/acoes</code> — isolado por <code>barraca_id</code>).
+            </p>
+          </div>
+          <button id="btn-audit-pdv-atualizar" type="button" class="btn btn-primary btn-sm">
+            🔄 Atualizar Auditoria
+          </button>
+        </div>
+
+        <div id="aviso-offline-audit-pdv" class="alert alert-warn hidden">
+          🟠 <strong>Modo Offline ativo:</strong> a consulta à trilha de auditoria requer conexão com o servidor. O PDV continua operando normalmente offline.
+        </div>
+
+        <div class="audit-filters">
+          <input id="audit-pdv-filtro-email" class="input" type="text" placeholder="Filtrar por usuário / e-mail OAuth..." />
+          <select id="audit-pdv-filtro-acao" class="select">
+            <option value="">Todas as ações</option>
+            <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
+            <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
+            <option value="REFRESH_TOKEN">REFRESH_TOKEN</option>
+            <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
+            <option value="PEDIDO_CANCELADO">PEDIDO_CANCELADO</option>
+            <option value="SYNC_OFFLINE">SYNC_OFFLINE</option>
+            <option value="COTA_ALOCADA">COTA_ALOCADA</option>
+            <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
+            <option value="COTA_REVOGADA_ADMIN">COTA_REVOGADA_ADMIN</option>
+          </select>
+          <input id="audit-pdv-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
+          <button id="btn-audit-pdv-filtrar" type="button" class="btn btn-outline btn-sm">Filtrar</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Data / Hora</th>
+                <th>Operador (OAuth / Local)</th>
+                <th>Ação</th>
+                <th>Barraca / Terminal</th>
+                <th>Recurso</th>
+                <th>Status</th>
+                <th>X-Correlation-ID</th>
+              </tr>
+            </thead>
+            <tbody id="tabela-audit-pdv"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- ===================================================================== -->
@@ -192,6 +268,7 @@
       <div class="tabs">
         <button id="tab-admin-barracas" type="button" class="tab-btn active">Gestão de Barracas</button>
         <button id="tab-admin-escrow" type="button" class="tab-btn">Escrow Recovery (Cotas Presas)</button>
+        <button id="tab-admin-auditoria" type="button" class="tab-btn">📋 Auditoria de Ações</button>
       </div>
 
       <!-- Aba 1: Gestao de Barracas -->
@@ -257,6 +334,64 @@
               </tr>
             </thead>
             <tbody id="tabela-admin-cotas"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Aba 3 do ADMIN: Auditoria Global de Acoes (Issue #64) -->
+      <div id="admin-pane-auditoria" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">📋 Auditoria Global de Ações (ADMIN)</h2>
+            <p class="card-subtitle">
+              Visão consolidada de todas as barracas, logins OAuth 2.0, pedidos, syncs offline e revogações (<code>GET /audit/acoes</code>).
+            </p>
+          </div>
+          <button id="btn-audit-admin-atualizar" type="button" class="btn btn-primary btn-sm">
+            🔄 Atualizar Auditoria
+          </button>
+        </div>
+
+        <div id="aviso-offline-audit-admin" class="alert alert-warn hidden">
+          🟠 <strong>Modo Offline ativo:</strong> conecte-se à internet para consultar a trilha global de auditoria.
+        </div>
+
+        <div class="audit-filters">
+          <input id="audit-admin-filtro-email" class="input" type="text" placeholder="Filtrar por usuário / e-mail OAuth..." />
+          <select id="audit-admin-filtro-acao" class="select">
+            <option value="">Todas as ações</option>
+            <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
+            <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
+            <option value="LOGIN_FALHA">LOGIN_FALHA</option>
+            <option value="REFRESH_TOKEN">REFRESH_TOKEN</option>
+            <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
+            <option value="PEDIDO_CANCELADO">PEDIDO_CANCELADO</option>
+            <option value="SYNC_OFFLINE">SYNC_OFFLINE</option>
+            <option value="COTA_ALOCADA">COTA_ALOCADA</option>
+            <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
+            <option value="COTA_REVOGADA_ADMIN">COTA_REVOGADA_ADMIN</option>
+            <option value="BARRACA_CRIADA">BARRACA_CRIADA</option>
+            <option value="BARRACA_STATUS_ALTERADO">BARRACA_STATUS_ALTERADO</option>
+            <option value="BARRACA_SENHA_RESETADA">BARRACA_SENHA_RESETADA</option>
+          </select>
+          <input id="audit-admin-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
+          <button id="btn-audit-admin-filtrar" type="button" class="btn btn-outline btn-sm">Filtrar</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Data / Hora</th>
+                <th>Operador (OAuth / Local)</th>
+                <th>Ação</th>
+                <th>Barraca / Terminal</th>
+                <th>Recurso</th>
+                <th>Status</th>
+                <th>X-Correlation-ID</th>
+              </tr>
+            </thead>
+            <tbody id="tabela-audit-admin"></tbody>
           </table>
         </div>
       </div>
