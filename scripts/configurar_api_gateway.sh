@@ -163,7 +163,7 @@ if [ "$DRY_RUN" = "true" ]; then
         echo "Comando       : aws apigatewayv2 delete-api --region ${REGION} --api-id <API_ID>"
     else
         echo "Req Params    : ${INTEGRATION_REQUEST_PARAMS}"
-        echo "Comandos      : create-api / update-api + 2 integrations (HTTP_PROXY 1.0, overwrite:path) + 10 routes + stage \$default"
+        echo "Comandos      : create-api / update-api + 2 integrations (HTTP_PROXY 1.0, overwrite:path) + 10 routes + delete-route (obsoletas) + stage \$default"
     fi
     echo "=================================================================================="
     exit 0
@@ -281,6 +281,40 @@ done
 for rota in "${ROTAS_PEDIDOS[@]}"; do
     garantir_rota "$rota" "$PEDIDOS_INT_ID"
 done
+
+# Remove rotas obsoletas (ex.: ANY /audit ou ANY /audit/{proxy+} de versões anteriores)
+# para garantir menor privilégio na borda sem expor POST /audit/events.
+ROTAS_DESEJADAS=("${ROTAS_AUTH[@]}" "${ROTAS_PEDIDOS[@]}")
+
+rota_eh_desejada() {
+    local candidata="$1"
+    local r
+    for r in "${ROTAS_DESEJADAS[@]}"; do
+        if [ "$r" = "$candidata" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+echo "==> Verificando e removendo rotas obsoletas na HTTP API..."
+ROTAS_EXISTENTES="$(aws apigatewayv2 get-routes \
+    --region "$REGION" \
+    --api-id "$API_ID" \
+    --query 'Items[].[RouteId,RouteKey]' \
+    --output text 2>/dev/null || true)"
+
+while IFS=$'\t' read -r existing_id existing_key; do
+    [ -z "$existing_id" ] && continue
+    [ "$existing_id" = "None" ] && continue
+    if ! rota_eh_desejada "$existing_key"; then
+        echo "    removendo rota obsoleta: ${existing_key} (${existing_id})"
+        aws apigatewayv2 delete-route \
+            --region "$REGION" \
+            --api-id "$API_ID" \
+            --route-id "$existing_id" >/dev/null
+    fi
+done <<< "$ROTAS_EXISTENTES"
 
 STAGE_EXISTS="$(aws apigatewayv2 get-stages \
     --region "$REGION" \

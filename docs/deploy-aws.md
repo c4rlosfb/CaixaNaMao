@@ -220,7 +220,7 @@ Service Workers e instalação PWA exigem **Contexto Seguro (HTTPS ou `localhost
 ### 5.6 Configuração de OAuth 2.0 (PKCE) e Redirect URI HTTPS (Issue #64)
 Para habilitar o login com **Google** ou **GitHub** no PWA com registro automático na trilha de auditoria (`GET /audit/acoes`):
 
-1. **Cadastre a Redirect URI HTTPS** no painel do provedor apontando exatamente para a URL pública onde o `frontend-pwa/` está hospedado (ex.: GitHub Pages `https://<usuario>.github.io/CaixaNaMao/`, CloudFront ou `http://localhost:8080/` em homologação via túnel SSH):
+1. **Cadastre a Redirect URI HTTPS** no painel do provedor apontando exatamente para a URL pública onde o `frontend-pwa/` está hospedado (ex.: GitHub Pages `https://<usuario>.github.io/CaixaNaMao/`, borda TLS `https://caixanamao.duckdns.org:8443/`, ou `http://localhost:8081/` / `http://localhost:8080/` em homologação local/túnel SSH):
    - **Google Cloud Console:** *APIs & Services → Credentials → Create Credentials → OAuth client ID (Web application)* → adicione a URL exata em **Authorized redirect URIs** e a origem em **Authorized JavaScript origins**.
    - **GitHub OAuth Apps:** *Settings → Developer settings → OAuth Apps → New OAuth App* → informe a URL do PWA em **Authorization callback URL**.
 2. **Configure o `.env` na EC2 (nunca commite segredos no Git):**
@@ -230,7 +230,7 @@ Para habilitar o login com **Google** ou **GitHub** no PWA com registro automát
    OAUTH_GITHUB_CLIENT_ID=<seu-github-client-id>
    OAUTH_GITHUB_CLIENT_SECRET=<seu-github-client-secret>
    OAUTH_REDIRECT_URI=https://<usuario>.github.io/CaixaNaMao/
-   OAUTH_ALLOWED_REDIRECT_URIS=https://localhost:8443/,http://localhost:8080/,https://<usuario>.github.io/CaixaNaMao/
+   OAUTH_ALLOWED_REDIRECT_URIS=https://localhost:8443/,http://localhost:8080/,http://localhost:8081/,http://127.0.0.1:8081/,https://<usuario>.github.io/CaixaNaMao/
    OAUTH_ADMIN_EMAILS=seu-email-admin@gmail.com
    OAUTH_DEFAULT_BARRACA_ID=aaaaaaaa-1111-1111-1111-111111111111
    CORS_ALLOWED_ORIGINS=http://localhost:8080,https://localhost:8443,https://<usuario>.github.io
