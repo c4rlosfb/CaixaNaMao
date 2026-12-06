@@ -235,13 +235,20 @@ def item_factory():
     """
     criados: list[uuid.UUID] = []
 
-    def _criar(*, quantidade: int, nome: str = "Item de teste") -> uuid.UUID:
+    def _criar(
+        *,
+        quantidade: int,
+        nome: str = "Item de teste",
+        barraca_id: uuid.UUID | None = None,
+    ) -> uuid.UUID:
         item_id = uuid.uuid4()
+        tenant_id = barraca_id or uuid.UUID("aaaaaaaa-1111-1111-1111-111111111111")
         executar(
             "INSERT INTO itens "
-            "(id, nome, descricao, preco, quantidade_disponivel, quantidade_reservada) "
-            "VALUES ($1, $2, $3, $4, $5, 0)",
+            "(id, barraca_id, nome, descricao, preco, quantidade_disponivel, quantidade_reservada) "
+            "VALUES ($1, $2, $3, $4, $5, $6, 0)",
             item_id,
+            tenant_id,
             nome,
             "item criado pela suite de integracao",
             Decimal("1.00"),
@@ -253,6 +260,7 @@ def item_factory():
     yield _criar
 
     for item_id in criados:
+        executar("DELETE FROM cotas_terminais WHERE item_id = $1", item_id)
         executar("DELETE FROM movimentacoes WHERE item_id = $1", item_id)
         executar("DELETE FROM itens WHERE id = $1", item_id)
 

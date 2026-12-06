@@ -6,7 +6,9 @@
 #   bash scripts/reset_estoque.sh
 # =============================================================================
 
-set -e
+set -euo pipefail
+
+PG_USER="${POSTGRES_USER:-postgres}"
 
 echo "=========================================================="
 echo "  🔄 CaixaNaMão — Restaurando Estoque para a Demonstração"
@@ -18,11 +20,11 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
 echo ">> Executando seed_dev.sql no container PostgreSQL (estoque_db)..."
-docker compose exec -T postgres psql -U postgres -d estoque_db < "${SCRIPT_DIR}/seed_dev.sql"
+docker compose exec -T postgres psql -U "${PG_USER}" -d estoque_db < "${SCRIPT_DIR}/seed_dev.sql"
 
 echo ""
 echo ">> Saldos atualizados no banco de dados:"
-docker compose exec -T postgres psql -U postgres -d estoque_db -c \
+docker compose exec -T postgres psql -U "${PG_USER}" -d estoque_db -c \
   "SELECT barraca_id, nome, quantidade_disponivel, preco FROM itens ORDER BY barraca_id, nome;"
 
 echo ""
