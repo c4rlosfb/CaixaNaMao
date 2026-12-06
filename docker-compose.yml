@@ -169,8 +169,12 @@ services:
       ESTOQUE_GRPC_PORT: 50051
       ESTOQUE_HTTP_URL: http://servico-estoque:8002
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
-      AWS_ENDPOINT_URL: http://localstack:4566
-      SQS_QUEUE_PEDIDOS: caixanamao-pedidos-criados
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://localstack:4566}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      SQS_QUEUE_PEDIDOS: ${SQS_QUEUE_PEDIDOS:-caixanamao-pedidos-criados}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
@@ -209,8 +213,12 @@ services:
       DATABASE_URL: postgresql+asyncpg://estoque_user:${ESTOQUE_DB_PASSWORD:-estoque_pass}@postgres:5432/estoque_db
       REDIS_URL: redis://redis:6379/0
       LOCK_TTL_SECONDS: ${LOCK_TTL_SECONDS:-5}
-      AWS_ENDPOINT_URL: http://localstack:4566
-      SQS_QUEUE_ESTOQUE: caixanamao-estoque-atualizado
+      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL:-http://localstack:4566}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      SQS_QUEUE_ESTOQUE: ${SQS_QUEUE_ESTOQUE:-caixanamao-estoque-atualizado}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       PERMITIR_REESTOQUE_DEMO: ${PERMITIR_REESTOQUE_DEMO:-true}
     depends_on:

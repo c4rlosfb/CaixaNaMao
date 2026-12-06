@@ -81,3 +81,22 @@ async def test_redis_store_claim_nx_ex_lua_e_fallback_em_queda() -> None:
 
     await store.close()
     redis_mock.aclose.assert_awaited_once()
+
+
+async def test_redis_store_libera_fallback_quando_set_nx_retorna_false() -> None:
+    """Se outro worker detém o claim no Redis, o fallback local não deve ficar preso por 30s."""
+    redis_mock = AsyncMock()
+    redis_mock.set = AsyncMock(side_effect=[False, True])
+    redis_mock.exists = AsyncMock(return_value=0)
+    redis_mock.aclose = AsyncMock()
+
+    store = RedisIdempotencyStore(redis_mock)
+
+    # 1ª tentativa: Redis recusa (outro worker está processando)
+    assert await store.adquirir_processamento("ev-race", "tok-1", ttl_segundos=30) is False
+    # Fallback local precisa ter sido liberado imediatamente
+    assert await store._fallback.ja_processado("ev-race") is False
+
+    # 2ª tentativa (reentrega após erro transitório no outro worker): agora vence normalmente
+    assert await store.adquirir_processamento("ev-race", "tok-2", ttl_segundos=30) is True
+    await store.close()

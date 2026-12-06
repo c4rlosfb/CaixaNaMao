@@ -6,8 +6,8 @@
 #   bash scripts/deploy.sh --criar-swap                 # cria Swap 2GB (se ausente) e sobe a stack
 #   bash scripts/deploy.sh --pwa-origin https://...     # adiciona origem HTTPS do PWA em CORS_ALLOWED_ORIGINS
 #   bash scripts/deploy.sh --down                       # derruba a stack
-#   SERVICOS="postgres redis servico-estoque servico-autenticacao servico-pedidos frontend-pwa localstack" \
-#       bash scripts/deploy.sh                          # inclui o LocalStack (SQS) na subida
+#   SERVICOS="postgres replicacao-init postgres-replica redis servico-estoque servico-autenticacao servico-pedidos servico-notificacoes frontend-pwa localstack" \
+#       SQS_HOMOLOG_ENDPOINT_URL=http://localstack:4566 bash scripts/deploy.sh  # opcional: emula SQS via LocalStack
 #
 # Pré-requisitos: docker + docker compose (>= 2.24, por causa do `!override`).
 # =============================================================================

@@ -32,11 +32,34 @@ logger = logging.getLogger(__name__)
 class SQSClient:
     """Wrapper sobre boto3 para publicar eventos na fila SQS."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        region_name: str | None = None,
+        endpoint_url: str | None = None,
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        aws_session_token: str | None = None,
+        queue_name: str | None = None,
+    ) -> None:
+        regiao = region_name if region_name is not None else settings.aws_default_region
+        raw_endpoint = endpoint_url if endpoint_url is not None else settings.aws_endpoint_url
+        endpoint_limpo = raw_endpoint.strip() if raw_endpoint else None
+        access_key = (
+            aws_access_key_id if aws_access_key_id is not None else settings.aws_access_key_id
+        )
+        secret_key = (
+            aws_secret_access_key
+            if aws_secret_access_key is not None
+            else settings.aws_secret_access_key
+        )
+        session_token = (
+            aws_session_token if aws_session_token is not None else settings.aws_session_token
+        )
+        self._queue_name = queue_name or settings.sqs_queue_pedidos
+
         kwargs: dict = {
-            "region_name": settings.aws_default_region,
-            "aws_access_key_id": settings.aws_access_key_id,
-            "aws_secret_access_key": settings.aws_secret_access_key,
+            "region_name": regiao,
             # Best-effort não pode virar espera longa: falha rápido e não fica
             # retentando com conexão pendurada (a publicação nunca bloqueia o 201).
             "config": Config(
@@ -45,8 +68,22 @@ class SQSClient:
                 retries={"max_attempts": 1, "mode": "standard"},
             ),
         }
-        if settings.aws_endpoint_url:
-            kwargs["endpoint_url"] = settings.aws_endpoint_url
+        if endpoint_limpo:
+            kwargs["endpoint_url"] = endpoint_limpo
+            kwargs["aws_access_key_id"] = access_key or "test"
+            kwargs["aws_secret_access_key"] = secret_key or "test"
+        elif (
+            access_key
+            and secret_key
+            and access_key != "test"
+            and secret_key != "test"
+        ):
+            # Em AWS real: aceita credenciais explícitas (incl. AWS Academy AWS_SESSION_TOKEN);
+            # quando ausentes, delega automaticamente à IAM Role da instância EC2.
+            kwargs["aws_access_key_id"] = access_key
+            kwargs["aws_secret_access_key"] = secret_key
+            if session_token:
+                kwargs["aws_session_token"] = session_token
 
         self._sqs = boto3.client("sqs", **kwargs)
         self._queue_url: str | None = None
@@ -54,7 +91,7 @@ class SQSClient:
     def _get_queue_url(self) -> str:
         """URL da fila, resolvida uma única vez por processo."""
         if self._queue_url is None:
-            response = self._sqs.get_queue_url(QueueName=settings.sqs_queue_pedidos)
+            response = self._sqs.get_queue_url(QueueName=self._queue_name)
             self._queue_url = response["QueueUrl"]
         return self._queue_url
 
@@ -106,10 +143,11 @@ class SQSClient:
             logger.info("Evento PedidoCriado publicado: pedido_id=%s [corr=%s]", pedido_id, corr_id)
             return True
         except (BotoCoreError, ClientError) as exc:
+            self._queue_url = None
             logger.error(
                 "Falha ao publicar PedidoCriado no SQS (pedido_id=%s, fila=%s): %s",
                 pedido_id,
-                settings.sqs_queue_pedidos,
+                self._queue_name,
                 exc,
             )
             return False

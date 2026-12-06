@@ -111,3 +111,55 @@ def test_tarefas_sao_registradas_para_nao_serem_coletadas_pelo_gc() -> None:
         assert len(publicador._tarefas) == 0
 
     asyncio.run(cenario())
+
+
+def test_sqs_event_publisher_aws_real_iam_role_session_token_e_localstack(monkeypatch) -> None:
+    """Valida credenciais boto3 em AWS real (IAM Role / AWS Academy) e LocalStack."""
+    chamadas: list[dict[str, object]] = []
+
+    def _fake_client(service: str, **kwargs: object) -> object:
+        assert service == "sqs"
+        chamadas.append(kwargs)
+        return object()
+
+    monkeypatch.setattr("boto3.client", _fake_client)
+
+    # 1. AWS real sem credenciais explícitas (ou 'test') -> delega para IAM Role
+    pub_iam = SQSEventPublisher(
+        queue_name="caixanamao-estoque-atualizado",
+        endpoint_url="",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    pub_iam._obter_cliente()
+    assert "endpoint_url" not in chamadas[0]
+    assert "aws_access_key_id" not in chamadas[0]
+    assert "aws_secret_access_key" not in chamadas[0]
+    assert "aws_session_token" not in chamadas[0]
+
+    # 2. AWS Academy Sandbox com credenciais temporárias + AWS_SESSION_TOKEN
+    pub_academy = SQSEventPublisher(
+        queue_name="caixanamao-estoque-atualizado",
+        endpoint_url="",
+        region_name="us-east-1",
+        aws_access_key_id="ASIAESTOQUE123",
+        aws_secret_access_key="SECRETESTOQUE",
+        aws_session_token="SESSIONTOKENESTOQUE",
+    )
+    pub_academy._obter_cliente()
+    assert "endpoint_url" not in chamadas[1]
+    assert chamadas[1]["aws_access_key_id"] == "ASIAESTOQUE123"
+    assert chamadas[1]["aws_secret_access_key"] == "SECRETESTOQUE"
+    assert chamadas[1]["aws_session_token"] == "SESSIONTOKENESTOQUE"
+
+    # 3. LocalStack (dev): usa endpoint_url e fallback 'test' quando chaves estão vazias
+    pub_local = SQSEventPublisher(
+        queue_name="caixanamao-estoque-atualizado",
+        endpoint_url="http://localstack:4566",
+        region_name="us-east-1",
+    )
+    pub_local._obter_cliente()
+    assert chamadas[2]["endpoint_url"] == "http://localstack:4566"
+    assert chamadas[2]["aws_access_key_id"] == "test"
+    assert chamadas[2]["aws_secret_access_key"] == "test"

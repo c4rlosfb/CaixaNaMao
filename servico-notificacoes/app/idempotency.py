@@ -152,7 +152,10 @@ class RedisIdempotencyStore:
                 ex=ttl_segundos,
             )
             if not adquirido:
-                # Outro worker já reivindicou ou finalizou este event_id no Redis.
+                # Outro worker já reivindicou ou finalizou este event_id no Redis;
+                # libera o claim local para não bloquear uma reentrega legítima caso
+                # o outro worker falhe transitoriamente e devolva a mensagem à fila.
+                await self._fallback.liberar_processamento(event_id, token)
                 return False
             return True
         except RedisError as exc:
