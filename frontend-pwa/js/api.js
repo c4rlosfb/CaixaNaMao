@@ -126,6 +126,11 @@ export const api = {
   adminResetarSenhaBarraca: (barracaId, senhaNova) =>
     request("POST", `/auth/admin/barracas/${barracaId}/reset-senha`, { senha_nova: senhaNova }),
   adminListarCotasBarraca: (barracaId) => request("GET", `/admin/barracas/${barracaId}/cotas`),
-  adminRevogarCotaTerminal: (barracaId, terminalId) =>
-    request("POST", `/admin/barracas/${barracaId}/cotas/${terminalId}/revogar`, {}),
+  adminRevogarCotaTerminal: (barracaId, terminalId, itens = []) =>
+    request(
+      "POST",
+      `/admin/barracas/${barracaId}/cotas/${terminalId}/revogar`,
+      itens.length ? { itens } : {},
+      { idempotencyKey: gerarUUID() }
+    ),
 };

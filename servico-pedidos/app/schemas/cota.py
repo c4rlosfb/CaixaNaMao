@@ -75,6 +75,22 @@ class DevolverCotaRequest(BaseModel):
         return v
 
 
+class RevogarCotaAdminRequest(BaseModel):
+    itens: list[CotaItemRequest] = Field(
+        default_factory=list,
+        max_length=100,
+        description="Itens a revogar; vazia ou omitida revoga todas as cotas do terminal",
+    )
+
+    @field_validator("itens")
+    @classmethod
+    def itens_sem_duplicatas(cls, v: list[CotaItemRequest]) -> list[CotaItemRequest]:
+        ids = [str(i.item_id) for i in v]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Itens duplicados na revogação de cota não são permitidos")
+        return v
+
+
 class DevolverCotaResponse(BaseModel):
     sucesso: bool
     status: str

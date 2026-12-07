@@ -466,19 +466,84 @@ async function confirmarAlocarCota() {
   }
 }
 
-async function devolverCotaRestante() {
+async function abrirModalDevolverCota() {
   const pendentes = await listarVendasPendentes(state.auth?.barraca_id);
   if (pendentes.length > 0) {
     toast("Sincronize as vendas pendentes antes de devolver a cota restante.", "warning");
     return;
   }
-  if (!window.confirm("Devolver toda a cota não vendida deste aparelho para o saldo geral da barraca?")) {
+  const itensComCota = state.catalogo.filter((item) => Number(item.cota_local_disponivel || 0) > 0);
+  if (!itensComCota.length) {
+    toast("Este aparelho não possui cotas ativas para devolver.", "info");
+    return;
+  }
+  const lista = $("modal-devolver-cota-lista");
+  lista.innerHTML = itensComCota
+    .map((item) => {
+      const cotaAtual = Number(item.cota_local_disponivel);
+      return `
+      <div class="quota-alloc-row">
+        <div>
+          <strong>${esc(item.nome)}</strong><br />
+          <span class="card-subtitle">Cota neste aparelho: ${cotaAtual} un | Saldo da barraca: ${Number(item.saldo_geral_conhecido || 0)} un</span>
+        </div>
+        <input class="input input-devolver-qtd" type="number" min="0" max="${cotaAtual}" value="0" data-item-id="${esc(item.item_id)}" data-item-nome="${esc(item.nome)}" />
+      </div>
+    `;
+    })
+    .join("");
+  $("modal-devolver-cota").classList.remove("hidden");
+}
+
+function fecharModalDevolverCota() {
+  $("modal-devolver-cota").classList.add("hidden");
+  const lista = $("modal-devolver-cota-lista");
+  if (lista) lista.innerHTML = "";
+}
+
+async function confirmarDevolverCota() {
+  const inputs = Array.from(document.querySelectorAll(".input-devolver-qtd"));
+  const itens = [];
+  for (const inp of inputs) {
+    const qtd = Number(inp.value || 0);
+    const max = Number(inp.max || 0);
+    if (!Number.isInteger(qtd) || qtd < 0) {
+      toast(`Quantidade inválida para "${inp.dataset.itemNome || inp.dataset.itemId}".`, "warning");
+      return;
+    }
+    if (qtd > max) {
+      toast(`"${inp.dataset.itemNome || inp.dataset.itemId}" possui apenas ${max} un alocadas neste aparelho.`, "warning");
+      return;
+    }
+    if (qtd > 0) {
+      itens.push({ item_id: inp.dataset.itemId, quantidade: qtd });
+    }
+  }
+
+  if (!itens.length) {
+    toast("Informe pelo menos 1 unidade para devolver ou clique em \"Devolver Tudo\".", "warning");
+    return;
+  }
+
+  try {
+    await api.devolverCota(state.terminalId, itens);
+    await sincronizarCatalogoECotasOnline();
+    fecharModalDevolverCota();
+    toast("Cota selecionada devolvida ao estoque da barraca!", "success");
+  } catch (err) {
+    toast(`Erro ao devolver cota: ${err.message}`, "error");
+  }
+}
+
+async function confirmarDevolverTudoCota() {
+  if (!window.confirm("Devolver TODA a cota não vendida deste aparelho para o saldo geral da barraca?")) {
     return;
   }
   try {
     await api.devolverCota(state.terminalId, []);
     await sincronizarCatalogoECotasOnline();
-    toast("Cota restante devolvida ao estoque da barraca.", "success");
+    fecharModalDevolverCota();
+    toast("Toda a cota restante foi devolvida ao estoque da barraca.", "success");
   } catch (err) {
     toast(`Erro ao devolver cota: ${err.message}`, "error");
   }
@@ -564,9 +629,28 @@ function renderizarCotasAdmin(barracaId) {
           <td><strong>${Number(c.quantidade_alocada)}</strong></td>
           <td>${esc(exp)} ${expirada ? '<span class="badge badge-danger">Expirada</span>' : ""}</td>
           <td>
-            <button type="button" class="btn btn-danger btn-sm btn-revogar-cota" data-barraca="${esc(barracaId)}" data-terminal="${esc(c.terminal_id)}">
-              ⚠️ Revogar Cota Presa
-            </button>
+            <div class="row-inline" style="gap:6px;">
+              <button
+                type="button"
+                class="btn btn-danger btn-sm btn-revogar-cota-item"
+                data-barraca="${esc(barracaId)}"
+                data-terminal="${esc(c.terminal_id)}"
+                data-item-id="${esc(c.item_id)}"
+                data-item-nome="${esc(c.item_nome || c.item_id)}"
+                data-qtd="${Number(c.quantidade_alocada)}"
+              >
+                ⚠️ Revogar Item
+              </button>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm btn-revogar-cota-terminal"
+                data-barraca="${esc(barracaId)}"
+                data-terminal="${esc(c.terminal_id)}"
+                title="Revoga todas as cotas ativas deste terminal"
+              >
+                Revogar Terminal
+              </button>
+            </div>
           </td>
         </tr>
       `;
@@ -780,7 +864,11 @@ function bindEventos() {
   $("btn-fechar-modal-cota").addEventListener("click", fecharModalCota);
   $("btn-cancelar-modal-cota").addEventListener("click", fecharModalCota);
   $("btn-confirmar-alocar-cota").addEventListener("click", confirmarAlocarCota);
-  $("btn-devolver-cota").addEventListener("click", devolverCotaRestante);
+  $("btn-devolver-cota").addEventListener("click", abrirModalDevolverCota);
+  $("btn-fechar-modal-devolver-cota").addEventListener("click", fecharModalDevolverCota);
+  $("btn-cancelar-modal-devolver-cota").addEventListener("click", fecharModalDevolverCota);
+  $("btn-confirmar-devolver-cota").addEventListener("click", confirmarDevolverCota);
+  $("btn-devolver-tudo-cota").addEventListener("click", confirmarDevolverTudoCota);
 
   // ADMIN Tabs (Barracas, Escrow Recovery, Auditoria Global)
   const alternarAbaAdmin = (aba) => {
@@ -864,15 +952,40 @@ function bindEventos() {
   $("btn-admin-buscar-cotas").addEventListener("click", carregarCotasBarracaAdmin);
 
   $("tabela-admin-cotas").addEventListener("click", async (e) => {
-    const btn = e.target.closest(".btn-revogar-cota");
-    if (!btn) return;
-    if (!window.confirm(`Revogar todas as cotas presas do terminal ${btn.dataset.terminal}?`)) return;
-    try {
-      await api.adminRevogarCotaTerminal(btn.dataset.barraca, btn.dataset.terminal);
-      await carregarCotasBarracaAdmin();
-      toast("Cota presa revogada e devolvida à barraca!", "success");
-    } catch (err) {
-      toast(`Erro ao revogar cota: ${err.message}`, "error");
+    const btnItem = e.target.closest(".btn-revogar-cota-item");
+    if (btnItem) {
+      const itemNome = btnItem.dataset.itemNome || btnItem.dataset.itemId;
+      const qtd = Number(btnItem.dataset.qtd || 0);
+      if (!qtd || !btnItem.dataset.itemId) return;
+      if (
+        !window.confirm(
+          `Revogar ${qtd} un de "${itemNome}" do terminal ${btnItem.dataset.terminal} e devolver à barraca?`
+        )
+      ) {
+        return;
+      }
+      try {
+        await api.adminRevogarCotaTerminal(btnItem.dataset.barraca, btnItem.dataset.terminal, [
+          { item_id: btnItem.dataset.itemId, quantidade: qtd },
+        ]);
+        await carregarCotasBarracaAdmin();
+        toast(`Cota de "${itemNome}" (${qtd} un) revogada e devolvida à barraca!`, "success");
+      } catch (err) {
+        toast(`Erro ao revogar cota: ${err.message}`, "error");
+      }
+      return;
+    }
+
+    const btnTerminal = e.target.closest(".btn-revogar-cota-terminal");
+    if (btnTerminal) {
+      if (!window.confirm(`Revogar TODAS as cotas presas do terminal ${btnTerminal.dataset.terminal}?`)) return;
+      try {
+        await api.adminRevogarCotaTerminal(btnTerminal.dataset.barraca, btnTerminal.dataset.terminal, []);
+        await carregarCotasBarracaAdmin();
+        toast("Todas as cotas do terminal foram revogadas e devolvidas à barraca!", "success");
+      } catch (err) {
+        toast(`Erro ao revogar cotas do terminal: ${err.message}`, "error");
+      }
     }
   });
 }

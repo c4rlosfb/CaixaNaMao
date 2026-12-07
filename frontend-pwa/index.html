@@ -416,6 +416,27 @@
     </div>
   </div>
 
+  <!-- Modal para Devolver Cota Seletiva para a Barraca -->
+  <div id="modal-devolver-cota" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">↩️ Devolver Cota para a Barraca</h3>
+          <p class="card-subtitle">Escolha quantas unidades devolver de cada item alocado neste aparelho</p>
+        </div>
+        <button id="btn-fechar-modal-devolver-cota" type="button" class="btn btn-outline btn-sm">✕</button>
+      </div>
+      <div id="modal-devolver-cota-lista"></div>
+      <div class="row-inline" style="justify-content:space-between; margin-top:14px;">
+        <button id="btn-devolver-tudo-cota" type="button" class="btn btn-danger btn-sm">Devolver Tudo</button>
+        <div class="row-inline">
+          <button id="btn-cancelar-modal-devolver-cota" type="button" class="btn btn-outline btn-sm">Cancelar</button>
+          <button id="btn-confirmar-devolver-cota" type="button" class="btn btn-primary">Confirmar Devolução</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container"></div>
 
   <script type="module" src="./js/app.js"></script>
