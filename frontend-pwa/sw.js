@@ -1,6 +1,6 @@
 /* Service Worker do CaixaNaMao PWA (Issue #53 / Issue #64 / ADR-009 / ADR-010) */
 
-const CACHE_NAME = "caixanamao-pwa-v3";
+const CACHE_NAME = "caixanamao-pwa-v4";
 const APP_SHELL = [
   "./",
   "./index.html",
