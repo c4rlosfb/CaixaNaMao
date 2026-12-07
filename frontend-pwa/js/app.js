@@ -42,6 +42,7 @@ const state = {
   auditoriaPdv: [],
   auditoriaAdmin: [],
   sincronizando: false,
+  syncReexecutar: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -349,29 +350,36 @@ async function confirmarVendaLocal() {
     renderizarCarrinho();
     renderizarFilaSync();
     atualizarBarraStatus();
-    toast(
-      isOffline()
-        ? `Venda registrada offline (${venda.pedido_id.slice(0, 8)}). Aguardando reconexão.`
-        : `Venda registrada (${venda.pedido_id.slice(0, 8)}). Pronta para sincronizar!`,
-      "success"
-    );
+    if (isOffline()) {
+      toast(`Venda registrada offline (${venda.pedido_id.slice(0, 8)}). Aguardando reconexão.`, "success");
+    } else {
+      sincronizarFilaAgora({ silencioso: true }).catch(() => {});
+    }
   } catch (err) {
     toast(err.message || "Falha ao registrar venda local.", "error");
   }
 }
 
 async function sincronizarFilaAgora({ silencioso = false } = {}) {
-  if (state.sincronizando || !state.auth || state.auth.role !== "BARRACA" || isOffline()) return;
-  const pendentes = await listarVendasPendentes(state.auth.barraca_id);
-  if (!pendentes.length) {
-    if (!silencioso) toast("Não há vendas pendentes para sincronizar.", "info");
+  if (!state.auth || state.auth.role !== "BARRACA" || isOffline()) return;
+  if (state.sincronizando) {
+    state.syncReexecutar = true;
     return;
   }
 
   state.sincronizando = true;
-  atualizarBarraStatus();
+  state.syncReexecutar = false;
+  let syncConcluidoSemErro = false;
 
   try {
+    const pendentes = await listarVendasPendentes(state.auth.barraca_id);
+    if (!pendentes.length) {
+      if (!silencioso) toast("Não há vendas pendentes para sincronizar.", "info");
+      return;
+    }
+
+    atualizarBarraStatus();
+
     const payload = {
       terminal_id: state.terminalId,
       vendas: pendentes.map((v) => ({
@@ -411,11 +419,18 @@ async function sincronizarFilaAgora({ silencioso = false } = {}) {
     } else {
       toast(`Lote sincronizado (${okCount} venda(s)) — Correlation-ID: ${resp.correlationId}`, "success");
     }
+    syncConcluidoSemErro = true;
   } catch (err) {
     toast(`Falha na sincronização: ${err.message || "Erro desconhecido"}`, "error");
   } finally {
     state.sincronizando = false;
     atualizarBarraStatus();
+    if (syncConcluidoSemErro && state.syncReexecutar && !isOffline() && state.auth?.role === "BARRACA") {
+      state.syncReexecutar = false;
+      sincronizarFilaAgora({ silencioso: true }).catch(() => {});
+    } else {
+      state.syncReexecutar = false;
+    }
   }
 }
 
@@ -467,6 +482,7 @@ async function encerrarSessaoLocal({ motivo = null } = {}) {
   state.filaVendas = [];
   state.auditoriaPdv = [];
   state.auditoriaAdmin = [];
+  state.syncReexecutar = false;
   state.carrinho.clear();
   const tbPdv = $("tabela-audit-pdv");
   const tbAdmin = $("tabela-audit-admin");
