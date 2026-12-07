@@ -268,3 +268,47 @@ async def test_criar_pedido_total_acima_do_limite_da_coluna(client: AsyncClient)
 
     assert response.status_code == 422
     assert "NUMERIC(12,2)" in response.json()["detail"]
+
+
+async def test_criar_pedido_recusa_preco_unitario_adulterado_do_catalogo(
+    client: AsyncClient, mock_estoque_ok
+) -> None:
+    """Cliente não pode comprar Coxinha (R$ 5,50) enviando preco_unitario=0.01."""
+    payload = {
+        "itens": [
+            {
+                "item_id": "11111111-1111-1111-1111-111111111111",
+                "quantidade": 10,
+                "preco_unitario": "0.01",
+            }
+        ]
+    }
+    response = await client.post(
+        "/pedidos", json=payload, headers={"Authorization": f"Bearer {VALID_TOKEN}"}
+    )
+
+    assert response.status_code == 422
+    assert "divergente" in response.json()["detail"].lower()
+    mock_estoque_ok.check_and_reserve.assert_not_awaited()
+
+
+async def test_criar_pedido_recusa_item_de_outra_barraca_no_catalogo(
+    client: AsyncClient, mock_estoque_ok
+) -> None:
+    """Barraca 01 não pode pedir item exclusivo da Barraca 02 (Cachorro quente)."""
+    payload = {
+        "itens": [
+            {
+                "item_id": "55555555-5555-5555-5555-555555555555",
+                "quantidade": 1,
+                "preco_unitario": "10.00",
+            }
+        ]
+    }
+    response = await client.post(
+        "/pedidos", json=payload, headers={"Authorization": f"Bearer {VALID_TOKEN}"}
+    )
+
+    assert response.status_code == 422
+    assert "barraca" in response.json()["detail"].lower()
+    mock_estoque_ok.check_and_reserve.assert_not_awaited()

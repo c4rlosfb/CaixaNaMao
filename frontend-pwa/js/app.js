@@ -443,6 +443,39 @@ function abrirModalPuxarCota() {
 
 function fecharModalCota() {
   $("modal-cota").classList.add("hidden");
+  const lista = $("modal-cota-lista");
+  if (lista) lista.innerHTML = "";
+}
+
+async function onTokenRefreshed(novosDados) {
+  if (!state.auth || !novosDados?.access_token) return;
+  state.auth = {
+    ...state.auth,
+    access_token: novosDados.access_token,
+    refresh_token: novosDados.refresh_token || state.auth.refresh_token || null,
+  };
+  await setSessaoValor("auth", state.auth);
+}
+
+async function encerrarSessaoLocal({ motivo = null } = {}) {
+  fecharModalCota();
+  await limparSessaoAuth();
+  limparEstadoPkce();
+  state.auth = null;
+  state.catalogo = [];
+  state.filaVendas = [];
+  state.auditoriaPdv = [];
+  state.auditoriaAdmin = [];
+  state.carrinho.clear();
+  const tbPdv = $("tabela-audit-pdv");
+  const tbAdmin = $("tabela-audit-admin");
+  if (tbPdv) tbPdv.innerHTML = "";
+  if (tbAdmin) tbAdmin.innerHTML = "";
+  configurarClienteApi({ token: null, refreshToken: null });
+  renderizarTelas();
+  if (motivo) {
+    toast(motivo, "warning");
+  }
 }
 
 async function confirmarAlocarCota() {
@@ -703,12 +736,15 @@ function bindEventos() {
 
   $("chk-modo-demo").addEventListener("change", async (e) => {
     state.modoDemoLocal = e.target.checked;
-    await setSessaoValor("modo_demo_local", state.modoDemoLocal);
     configurarClienteApi({ modoDemoLocal: state.modoDemoLocal });
+    await setSessaoValor("modo_demo_local", state.modoDemoLocal);
   });
 
   $("form-login").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const demoAtivo = Boolean($("chk-modo-demo").checked);
+    state.modoDemoLocal = demoAtivo;
+    configurarClienteApi({ modoDemoLocal: demoAtivo });
     const login = $("login-usuario").value.trim();
     const senha = $("login-senha").value;
     if (!state.modoDemoLocal) {
@@ -718,7 +754,13 @@ function bindEventos() {
     try {
       const resp = await api.login(login, senha);
       const data = resp.data;
-      configurarClienteApi({ token: data.access_token, terminalId: state.terminalId });
+      configurarClienteApi({
+        token: data.access_token,
+        refreshToken: data.refresh_token || null,
+        terminalId: state.terminalId,
+        onTokenRefreshed,
+        onAuthExpired: () => encerrarSessaoLocal({ motivo: "Sessão expirada. Faça login novamente." }),
+      });
 
       let nomeBarraca = data.nome_barraca || data.nome || "";
       if (!nomeBarraca && data.role === "BARRACA") {
@@ -759,20 +801,7 @@ function bindEventos() {
   });
 
   $("btn-sair").addEventListener("click", async () => {
-    await limparSessaoAuth();
-    limparEstadoPkce();
-    state.auth = null;
-    state.catalogo = [];
-    state.filaVendas = [];
-    state.auditoriaPdv = [];
-    state.auditoriaAdmin = [];
-    state.carrinho.clear();
-    const tbPdv = $("tabela-audit-pdv");
-    const tbAdmin = $("tabela-audit-admin");
-    if (tbPdv) tbPdv.innerHTML = "";
-    if (tbAdmin) tbAdmin.innerHTML = "";
-    configurarClienteApi({ token: null });
-    renderizarTelas();
+    await encerrarSessaoLocal();
   });
 
   $("btn-atualizar-catalogo").addEventListener("click", async () => {
@@ -1083,7 +1112,13 @@ async function processarCallbackOAuthSePresente() {
     const data = resp.data || {};
     const claims = decodificarClaimsJwt(data.access_token);
 
-    configurarClienteApi({ token: data.access_token, terminalId: state.terminalId });
+    configurarClienteApi({
+      token: data.access_token,
+      refreshToken: data.refresh_token || null,
+      terminalId: state.terminalId,
+      onTokenRefreshed,
+      onAuthExpired: () => encerrarSessaoLocal({ motivo: "Sessão expirada. Faça login novamente." }),
+    });
 
     const role = data.role || claims.role || "BARRACA";
     const barracaId = data.barraca_id ?? claims.barraca_id ?? null;
@@ -1251,7 +1286,10 @@ async function inicializar() {
     modoOfflineForcado: state.modoOfflineForcado,
     modoDemoLocal: state.modoDemoLocal,
     token: state.auth?.access_token || null,
+    refreshToken: state.auth?.refresh_token || null,
     terminalId: state.terminalId,
+    onTokenRefreshed,
+    onAuthExpired: () => encerrarSessaoLocal({ motivo: "Sessão expirada. Faça login novamente." }),
   });
 
   bindEventos();

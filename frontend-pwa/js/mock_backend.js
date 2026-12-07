@@ -209,6 +209,24 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     };
   }
 
+  if (method === "POST" && path === "/auth/refresh") {
+    const refreshToken = body?.refresh_token;
+    if (!refreshToken) {
+      throw { status: 401, message: "Refresh token ausente (Demo)." };
+    }
+    const payload = decodificarTokenFake(refreshToken);
+    const novoAccess = emitirTokenFake({ ...payload, refreshed_at: Date.now() });
+    return {
+      status: 200,
+      correlationId: cid,
+      data: {
+        access_token: novoAccess,
+        refresh_token: refreshToken,
+        token_type: "bearer",
+      },
+    };
+  }
+
   const user = decodificarTokenFake(token);
 
   // Consulta de Trilha de Auditoria com RBAC (Issue #62 / #64)

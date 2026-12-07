@@ -119,17 +119,19 @@ def pkce_confere(code_verifier: str, code_challenge: str) -> bool:
 
 
 def validar_redirect_uri(redirect_uri: str | None) -> str:
-    """Valida a redirect URI contra a allowlist/esquema seguro.
+    """Valida a redirect URI contra a allowlist/esquema seguro (fail-closed).
 
-    O PWA é hospedado em HTTPS (ou localhost durante o desenvolvimento). A
-    allowlist exata é opcional; quando configurada, nenhuma outra URI passa.
+    O PWA é hospedado em HTTPS (ou localhost durante o desenvolvimento).
+    Quando `OAUTH_ALLOWED_REDIRECT_URIS` estiver vazia, faz fallback fechado
+    para `OAUTH_REDIRECT_URI` (nunca libera URLs arbitrárias).
     """
     uri = (redirect_uri or settings.oauth_redirect_uri or "").strip()
     if not uri:
         raise OAuthValidationError("redirect_uri não configurada")
 
-    permitidas = settings.oauth_allowed_redirect_uris_list
-    if permitidas and uri not in permitidas:
+    padrao = (settings.oauth_redirect_uri or "").strip()
+    permitidas = settings.oauth_allowed_redirect_uris_list or ([padrao] if padrao else [])
+    if not permitidas or uri not in permitidas:
         raise OAuthValidationError("redirect_uri não está na allowlist")
 
     partes = urlsplit(uri)

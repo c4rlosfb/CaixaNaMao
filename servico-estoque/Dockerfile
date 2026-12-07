@@ -71,4 +71,4 @@ EXPOSE 8002
 # `alembic upgrade head` como etapa separada (job/init container), evitando
 # corrida de migrations entre réplicas.
 ENV RUN_MIGRATIONS=true
-CMD ["sh", "-c", "if [ \"${RUN_MIGRATIONS:-true}\" != \"false\" ]; then alembic upgrade head; fi; exec python main.py"]
+CMD ["sh", "-c", "set -e; if [ \"${RUN_MIGRATIONS:-true}\" != \"false\" ]; then alembic upgrade head; fi; exec python main.py"]

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
 
 from app.config import settings
 from app.demo_seed import ITENS_SEED_DEMO
 from app.health import criar_app_health
+from app.models.cota_terminal import CotaTerminal
 from app.models.item import Item
 
 
@@ -77,6 +81,52 @@ async def test_reestocar_habilitado_restaura_saldos_e_preserva_lock_ativo(
 
     # Lock ativo no Redis não pode ser deletado sem verificação de posse
     assert await redis_fake.get(chave_lock) == "dono-em-voo"
+
+
+async def test_reestocar_limpa_cotas_terminais_ativas(
+    session_factory,
+    redis_fake,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /reestocar limpa cotas_terminais dos itens de demo para preservar invariante Escrow."""
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
+    coxinha = ITENS_SEED_DEMO[0]
+
+    async with session_factory() as session:
+        session.add(
+            Item(
+                id=coxinha["id"],
+                barraca_id=coxinha["barraca_id"],
+                nome=coxinha["nome"],
+                descricao=coxinha["descricao"],
+                preco=coxinha["preco"],
+                quantidade_disponivel=5,
+                quantidade_reservada=5,
+            )
+        )
+        session.add(
+            CotaTerminal(
+                barraca_id=coxinha["barraca_id"],
+                item_id=coxinha["id"],
+                terminal_id=uuid.uuid4(),
+                quantidade_alocada=5,
+                expira_em=datetime.now(timezone.utc) + timedelta(hours=2),
+            )
+        )
+        await session.commit()
+
+    app = criar_app_health(session_factory=session_factory, redis_client=redis_fake)
+    async with await _cliente(app) as cliente:
+        resposta = await cliente.post("/reestocar")
+
+    assert resposta.status_code == 200
+    async with session_factory() as session:
+        item_db = await session.get(Item, coxinha["id"])
+        assert item_db is not None
+        assert item_db.quantidade_disponivel == coxinha["quantidade_disponivel"]
+        assert item_db.quantidade_reservada == 0
+        total_cotas = await session.scalar(select(func.count()).select_from(CotaTerminal))
+        assert total_cotas == 0
 
 
 def test_demo_seed_sincronizado_com_seed_dev_sql() -> None:
