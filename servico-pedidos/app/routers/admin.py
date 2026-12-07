@@ -10,13 +10,17 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Request, status
+from fastapi import APIRouter, Body, Depends, Header, Request, status
 
 from app.auth.jwt import TokenPayload
 from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, StatusCota, get_estoque_client
 from app.dependencies import require_admin
-from app.schemas.cota import DevolverCotaResponse, ListarCotasResponse
+from app.schemas.cota import (
+    DevolverCotaResponse,
+    ListarCotasResponse,
+    RevogarCotaAdminRequest,
+)
 from app.services.cota_helpers import (
     cota_result_para_response,
     raise_for_cota_status,
@@ -68,6 +72,7 @@ async def revogar_cota_terminal_admin(
     admin_user: AdminDep,
     estoque: EstoqueDep,
     audit: AuditDep,
+    payload: Annotated[RevogarCotaAdminRequest | None, Body()] = None,
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -76,10 +81,11 @@ async def revogar_cota_terminal_admin(
         ),
     ] = None,
 ) -> DevolverCotaResponse:
+    itens_solicitados = payload.itens if payload is not None else []
     resultado = await estoque.devolver_ou_revogar_cota(
         barraca_id=barraca_id,
         terminal_id=terminal_id,
-        itens=[],
+        itens=[(i.item_id, i.quantidade) for i in itens_solicitados],
         motivo="REVOGACAO_ADMIN",
         request_uuid=request_uuid_de_chave(idempotency_key),
     )
@@ -100,6 +106,11 @@ async def revogar_cota_terminal_admin(
                 "admin_usuario_id": str(admin_user.vendedor_id),
                 "admin_email": admin_user.actor_email,
                 "terminal_id": str(terminal_id),
+                "parcial": bool(itens_solicitados),
+                "itens": [
+                    {"item_id": str(i.item_id), "quantidade": i.quantidade}
+                    for i in itens_solicitados
+                ],
             },
         )
 

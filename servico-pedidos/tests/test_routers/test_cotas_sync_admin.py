@@ -497,6 +497,100 @@ async def test_rotas_admin_negam_acesso_para_role_barraca(client: AsyncClient) -
     assert r_revogar.status_code == 403
 
 
+async def test_devolver_cota_parcial_repassa_itens_especificos(
+    client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
+) -> None:
+    """Operador BARRACA pode devolver apenas itens e quantidades específicos."""
+    terminal_id = uuid.uuid4()
+    resp = await client.post(
+        "/estoque/cotas/devolver",
+        json={
+            "terminal_id": str(terminal_id),
+            "itens": [{"item_id": str(COXINHA_ID), "quantidade": 3}],
+        },
+        headers=_headers_barraca(BARRACA_01_ID),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["sucesso"] is True
+    kwargs = mock_estoque_ok.devolver_ou_revogar_cota.call_args.kwargs
+    assert kwargs["barraca_id"] == BARRACA_01_ID
+    assert kwargs["terminal_id"] == terminal_id
+    assert kwargs["motivo"] == "DEVOLUCAO_VOLUNTARIA"
+    assert kwargs["itens"] == [(COXINHA_ID, 3)]
+
+
+async def test_admin_revogar_cota_parcial_repassa_item_especifico(
+    client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
+    mock_audit,
+) -> None:
+    """ADMIN pode revogar apenas o item/quantidade selecionado sem zerar demais cotas."""
+    terminal_id = uuid.uuid4()
+    resp = await client.post(
+        f"/admin/barracas/{BARRACA_01_ID}/cotas/{terminal_id}/revogar",
+        json={"itens": [{"item_id": str(COXINHA_ID), "quantidade": 4}]},
+        headers=_headers_admin(),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["sucesso"] is True
+    kwargs = mock_estoque_ok.devolver_ou_revogar_cota.call_args.kwargs
+    assert kwargs["barraca_id"] == BARRACA_01_ID
+    assert kwargs["terminal_id"] == terminal_id
+    assert kwargs["motivo"] == "REVOGACAO_ADMIN"
+    assert kwargs["itens"] == [(COXINHA_ID, 4)]
+
+    assert mock_audit.agendar_evento.call_count == 1
+    audit_kwargs = mock_audit.agendar_evento.call_args.kwargs
+    assert audit_kwargs["acao"] == "COTA_REVOGADA_ADMIN"
+    assert audit_kwargs["detalhes"]["parcial"] is True
+    assert audit_kwargs["detalhes"]["itens"] == [
+        {"item_id": str(COXINHA_ID), "quantidade": 4}
+    ]
+
+
+async def test_admin_revogar_cota_sem_body_mantem_retrocompatibilidade(
+    client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
+    mock_audit,
+) -> None:
+    """POST .../revogar sem body revoga todas as cotas do terminal (retrocompatível)."""
+    terminal_id = uuid.uuid4()
+    resp = await client.post(
+        f"/admin/barracas/{BARRACA_01_ID}/cotas/{terminal_id}/revogar",
+        headers=_headers_admin(),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["sucesso"] is True
+    kwargs = mock_estoque_ok.devolver_ou_revogar_cota.call_args.kwargs
+    assert kwargs["itens"] == []
+    assert kwargs["motivo"] == "REVOGACAO_ADMIN"
+
+    assert mock_audit.agendar_evento.call_count == 1
+    detalhes = mock_audit.agendar_evento.call_args.kwargs["detalhes"]
+    assert detalhes["parcial"] is False
+    assert detalhes["itens"] == []
+
+
+async def test_admin_revogar_cota_rejeita_itens_duplicados(
+    client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
+) -> None:
+    terminal_id = uuid.uuid4()
+    resp = await client.post(
+        f"/admin/barracas/{BARRACA_01_ID}/cotas/{terminal_id}/revogar",
+        json={
+            "itens": [
+                {"item_id": str(COXINHA_ID), "quantidade": 2},
+                {"item_id": str(COXINHA_ID), "quantidade": 1},
+            ]
+        },
+        headers=_headers_admin(),
+    )
+    assert resp.status_code == 422
+    mock_estoque_ok.devolver_ou_revogar_cota.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # Regressões do review do PR #70 (cancelamento offline, lote vazio, gates)
 # ---------------------------------------------------------------------------

@@ -323,19 +323,10 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   }
 
   if (method === "POST" && path === "/estoque/cotas/devolver") {
-    const { terminal_id } = body;
-    for (const cota of estado.cotas.filter((c) => c.barraca_id === user.barraca_id && c.terminal_id === terminal_id)) {
-      if (cota.quantidade_alocada > 0) {
-        const itemDb = estado.itens.find((i) => i.id === cota.item_id && i.barraca_id === user.barraca_id);
-        if (itemDb) {
-          itemDb.quantidade_disponivel += cota.quantidade_alocada;
-          itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - cota.quantidade_alocada);
-        }
-        cota.quantidade_alocada = 0;
-      }
-    }
+    const { terminal_id, itens = [] } = body || {};
+    const cotasRestantes = aplicarDevolucaoCotaDemo(estado, user.barraca_id, terminal_id, itens);
     salvarEstado(estado);
-    return { status: 200, correlationId: cid, data: { sucesso: true, status: "CONFIRMADO", cotas: [] } };
+    return { status: 200, correlationId: cid, data: { sucesso: true, status: "CONFIRMADO", cotas: cotasRestantes } };
   }
 
   if (method === "POST" && path === "/pedidos/sincronizar-offline") {
@@ -449,9 +440,55 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   const matchRevogar = path.match(/^\/admin\/barracas\/([^/]+)\/cotas\/([^/]+)\/revogar$/);
   if (method === "POST" && matchRevogar) {
     const [, bid, tid] = matchRevogar;
-    for (const cota of estado.cotas.filter((c) => c.barraca_id === bid && c.terminal_id === tid)) {
+    const itens = Array.isArray(body?.itens) ? body.itens : [];
+    const cotasRestantes = aplicarDevolucaoCotaDemo(estado, bid, tid, itens);
+    salvarEstado(estado);
+    return {
+      status: 200,
+      correlationId: cid,
+      data: { sucesso: true, status: "CONFIRMADO", mensagem: "Cota revogada e devolvida.", cotas: cotasRestantes },
+    };
+  }
+
+  throw { status: 404, message: `Rota demo nao encontrada: ${method} ${path}` };
+}
+
+function aplicarDevolucaoCotaDemo(estado, barracaId, terminalId, itens) {
+  const solicitados = Array.isArray(itens) ? itens : [];
+  if (solicitados.length > 0) {
+    const vistos = new Set();
+    for (const req of solicitados) {
+      if (vistos.has(req.item_id)) {
+        throw { status: 422, message: "Itens duplicados na devolução de cota não são permitidos." };
+      }
+      vistos.add(req.item_id);
+      const qtd = Number(req.quantidade || 0);
+      if (!Number.isInteger(qtd) || qtd <= 0) {
+        throw { status: 400, message: "Quantidade de devolução deve ser maior que zero." };
+      }
+      const cota = estado.cotas.find(
+        (c) => c.barraca_id === barracaId && c.terminal_id === terminalId && c.item_id === req.item_id
+      );
+      if (!cota || cota.quantidade_alocada < qtd) {
+        throw { status: 409, message: "Quantidade solicitada excede a cota alocada no terminal." };
+      }
+    }
+    for (const req of solicitados) {
+      const qtd = Number(req.quantidade);
+      const cota = estado.cotas.find(
+        (c) => c.barraca_id === barracaId && c.terminal_id === terminalId && c.item_id === req.item_id
+      );
+      const itemDb = estado.itens.find((i) => i.id === cota.item_id && i.barraca_id === barracaId);
+      if (itemDb) {
+        itemDb.quantidade_disponivel += qtd;
+        itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - qtd);
+      }
+      cota.quantidade_alocada -= qtd;
+    }
+  } else {
+    for (const cota of estado.cotas.filter((c) => c.barraca_id === barracaId && c.terminal_id === terminalId)) {
       if (cota.quantidade_alocada > 0) {
-        const itemDb = estado.itens.find((i) => i.id === cota.item_id && i.barraca_id === bid);
+        const itemDb = estado.itens.find((i) => i.id === cota.item_id && i.barraca_id === barracaId);
         if (itemDb) {
           itemDb.quantidade_disponivel += cota.quantidade_alocada;
           itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - cota.quantidade_alocada);
@@ -459,9 +496,8 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
         cota.quantidade_alocada = 0;
       }
     }
-    salvarEstado(estado);
-    return { status: 200, correlationId: cid, data: { status: "ok", mensagem: "Cotas revogadas e devolvidas." } };
   }
-
-  throw { status: 404, message: `Rota demo nao encontrada: ${method} ${path}` };
+  return estado.cotas.filter(
+    (c) => c.barraca_id === barracaId && c.terminal_id === terminalId && c.quantidade_alocada > 0
+  );
 }
