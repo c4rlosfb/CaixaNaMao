@@ -1,10 +1,10 @@
 # Documento de Definição e Planejamento da Arquitetura
 
 > **Projeto:** CaixaNaMao  
-> **Sprint:** 1  
-> **Autor:** c4rlosfb  
-> **Status:** Aprovado  
-> **Última atualização:** 2026-10-22
+> **Sprint:** 5 — consolidação da entrega final
+> **Autor:** c4rlosfb; revisão da equipe CaixaNaMão
+> **Status:** Aprovado — arquitetura implementada e validada
+> **Última atualização:** 2026-12-07
 
 ---
 
@@ -31,60 +31,111 @@ deve garantir que dois vendedores nunca consigam confirmar a venda do mesmo item
 
 ```mermaid
 graph TB
-    subgraph Clientes["Clientes (Terminais Móveis)"]
-        A[Terminal Vendedor A]
-        B[Terminal Vendedor B]
+    subgraph Clientes["Clientes (PWA + terminais)"]
+        PWA[PWA Offline-First
+HTML/CSS/JS + IndexedDB]
+        A[Operador BARRACA
+PDV online/offline]
+        ADM[Operador ADMIN / LOJA
+painel de gestão]
     end
 
-    subgraph API["Camada de API REST (HTTP/JSON)"]
-        GW[Ponto de Entrada\nservico-pedidos :8000]
+    subgraph Borda["Borda de entrada"]
+        GW[AWS API Gateway HTTPS
+opcional: PWA/APIs em nuvem]
+        EDGE[edge-tls nginx
+:8080 redirect / :8443 TLS]
     end
 
-    subgraph Auth["servico-autenticacao\n:8001"]
-        AU[Auth Handler\nJWT Issue & Validate]
+    subgraph Auth["servico-autenticacao :8001"]
+        OAS[OAuth 2.0 + PKCE
+Google/GitHub]
+        AJWT[JWT HS256 + refresh tokens]
+        AAUD[Audit log append-only
+LOGIN/ADMIN/COTA]
     end
 
-    subgraph Pedidos["servico-pedidos\n:8000"]
-        PH[Pedido Handler]
-        PC[gRPC Client\nEstoque]
+    subgraph Pedidos["servico-pedidos :8000"]
+        PH[Pedidos REST
+Idempotency-Key]
+        PS[Sync offline / cotas
+Escrow por terminal]
+        PCB[Circuit Breaker
+cliente gRPC]
+        PAUD[Cliente de auditoria
+best-effort]
     end
 
-    subgraph Estoque["servico-estoque\n:50051 gRPC"]
-        EH[Estoque Handler]
-        EL[Redis Lock\nManager]
+    subgraph Estoque["servico-estoque :50051 / :8002"]
+        EH[CheckAndReserve / Release]
+        EC[Escrow: alocar / consumir / devolver]
+        EL[Redis Lock
+noeviction + lease]
     end
 
-    subgraph Dados["Infraestrutura de Dados"]
-        PG[(PostgreSQL 16\nPrimário)]
-        PGR[(PostgreSQL 16\nRéplica hot standby)]
-        RD[(Redis 7\nDistributed Lock)]
-        SQS[[AWS SQS\nFila de Eventos]]
+    subgraph Notif["servico-notificacoes :8003"]
+        NC[Consumidor SQS
+idempotência atômica]
+        NCH[Canais de notificação
+sem bloquear o pedido]
     end
 
-    subgraph DB["Databases Lógicos"]
+    subgraph Dados["Dados e mensageria"]
+        PG[(PostgreSQL 16
+primário)]
+        PGR[(PostgreSQL 16
+réplica hot standby)]
+        RD[(Redis 7
+lock store)]
+        SQS[[AWS SQS
+pedidos/estoque + DLQ]]
+        LS[LocalStack
+opcional em dev]
+    end
+
+    subgraph DB["Databases lógicos"]
         PDB[(pedidos_db)]
         EDB[(estoque_db)]
         ADB[(autenticacao_db)]
     end
 
-    A --> |HTTPS REST :8000| GW
-    B --> |HTTPS REST :8000| GW
-    A --> |HTTPS REST :8001\nauth direto| AU
-    B --> |HTTPS REST :8001\nauth direto| AU
+    PWA --> A
+    PWA --> ADM
+    A -->|HTTPS REST| GW
+    ADM -->|HTTPS REST| GW
+    A -->|HTTPS TLS| EDGE
+    ADM -->|HTTPS TLS| EDGE
+    GW --> OAS
     GW --> PH
-    PH -->|gRPC CheckAndReserve| EH
-    EH -->|SET NX EX| EL
+    GW --> PS
+    EDGE --> PH
+    EDGE --> PS
+    EDGE --> OAS
+    PH --> EH
+    PS --> EC
+    PH --> PCB
+    PCB --> EH
+    EH --> EL
+    EC --> EL
     EL --> RD
-    EH --> EDB
     PH --> PDB
-    AU --> ADB
+    PS --> PDB
+    EH --> EDB
+    EC --> EDB
+    OAS --> ADB
+    AJWT --> ADB
+    AAUD --> ADB
     PDB --> PG
     EDB --> PG
     ADB --> PG
-    PG -->|WAL streaming\nslot caixanamao_replica| PGR
-    PH -->|Publica evento\nPedidoCriado| SQS
-    EH -->|Publica evento\nEstoqueAtualizado| SQS
+    PG -->|WAL streaming| PGR
+    PH -->|PedidoCriado| SQS
+    EH -->|EstoqueAtualizado| SQS
+    SQS --> NC
+    NC --> NCH
+    SQS -.->|dev/local| LS
 ```
+
 
 ---
 
@@ -98,25 +149,39 @@ graph TB
 | **Framework** | FastAPI |
 | **Porta** | 8001 (HTTP) |
 | **Banco** | `autenticacao_db` (PostgreSQL) |
-| **Responsabilidade** | Cadastro de usuários, emissão e validação de tokens JWT |
+| **Responsabilidade** | Autenticação local/OAuth, emissão de JWT/refresh, vínculo de operadores e trilha de auditoria append-only |
 
 **Endpoints principais:**
 
 ```
-POST /auth/register   → cadastra novo vendedor
-POST /auth/login      → autentica e devolve JWT (access + refresh token)
-POST /auth/refresh    → renova access token via refresh token
-POST /auth/validate   → introspecção/revogação de token (uso futuro — Sprint 4+; validação no caminho crítico é local via HS256)
+POST /auth/login                  → autentica login local e devolve JWT + refresh
+POST /auth/refresh                → renova o access token (refresh opaco, rotação)
+GET  /auth/oauth/{provider}/login → inicia OAuth 2.0 Authorization Code + PKCE
+POST /auth/oauth/{provider}/callback → consome state, valida PKCE e cria sessão
+GET  /auth/me                     → perfil do operador autenticado
+GET  /auth/admin/barracas         → lista barracas do tenant para ADMIN
+POST /admin/.../cotas/.../revogar → revogação de cotas (ADMIN, auditada)
+GET  /audit/acoes                 → consulta RBAC da trilha append-only
+POST /audit/events                → ingestão interna HMAC/bearer (não pública)
 ```
 
 **Modelo de dados (`autenticacao_db`):**
 
 ```
-usuarios (id UUID PK, nome TEXT, email TEXT UNIQUE, senha_hash TEXT,
-          criado_em TIMESTAMPTZ, ativo BOOLEAN)
-refresh_tokens (id UUID PK, usuario_id UUID FK, token_hash TEXT UNIQUE,
-                expira_em TIMESTAMPTZ, revogado BOOLEAN)
+usuarios (id UUID PK, nome, login UNIQUE, email, senha_hash,
+          role ADMIN|BARRACA, barraca_id UUID NULL, ativo, criado_em)
+refresh_tokens (id UUID PK, usuario_id FK, token_hash UNIQUE,
+                expira_em, revogado)
+oauth_states (state UNIQUE, code_challenge, redirect_uri, expira_em)
+audit_logs (id UUID PK, criado_em, ator, role, barraca_id, terminal_id,
+            acao, recurso_tipo, recurso_id, sucesso, detalhes JSONB,
+            correlation_id, request_id)  -- append-only por trigger
 ```
+
+> OAuth: o `client_secret` nunca chega ao browser; o `state` é consumido uma
+> única vez com `SELECT ... FOR UPDATE` e o `code_verifier` é validado no
+> servidor. A trilha de auditoria é imutável por listeners ORM e trigger SQL;
+> `GET /audit/acoes` aplica o escopo de `barraca_id`/`role` no servidor.
 
 ---
 
@@ -133,10 +198,17 @@ refresh_tokens (id UUID PK, usuario_id UUID FK, token_hash TEXT UNIQUE,
 **Endpoints principais:**
 
 ```text
-POST   /pedidos            → cria pedido (dispara reserva de estoque; aceita o header Idempotency-Key)
-GET    /pedidos/{id}       → consulta pedido por ID
-GET    /pedidos?limit=&offset= → lista os pedidos do vendedor autenticado
-PATCH  /pedidos/{id}/cancelar → cancela pedido (libera estoque)
+POST   /pedidos                     → cria pedido (reserva gRPC; aceita Idempotency-Key)
+GET    /pedidos/{id}                → consulta pedido por ID
+GET    /pedidos?limit=&offset=      → lista os pedidos do vendedor/tenant
+PATCH  /pedidos/{id}/cancelar       → cancela pedido (libera estoque)
+POST   /pedidos/sincronizar-offline → sincroniza lote offline (cotas Escrow)
+GET    /produtos                    → catálogo filtrado pelo tenant do JWT
+POST   /estoque/cotas/alocar        → aloca cota local no terminal
+GET    /estoque/cotas/{terminal_id} → consulta cotas do terminal
+POST   /estoque/cotas/devolver      → devolve cota por item ou total
+GET    /admin/barracas/{id}/cotas   → cotas presas (ADMIN)
+POST   /admin/.../cotas/.../revogar → revoga item/terminal (ADMIN)
 ```
 
 > **Autoria do filtro:** a listagem é sempre filtrada pelo `vendedor_id` extraído do JWT
@@ -158,11 +230,17 @@ PATCH  /pedidos/{id}/cancelar → cancela pedido (libera estoque)
 **Modelo de dados (`pedidos_db`):**
 
 ```
-pedidos (id UUID PK, vendedor_id UUID, status TEXT, total NUMERIC,
+pedidos (id UUID PK, vendedor_id UUID, barraca_id UUID NOT NULL,
+         terminal_id UUID NULL, status TEXT, total NUMERIC,
          criado_em TIMESTAMPTZ, atualizado_em TIMESTAMPTZ)
 itens_pedido (id UUID PK, pedido_id UUID FK, item_id UUID,
               quantidade INT, preco_unitario NUMERIC)
 ```
+
+> `terminal_id` distingue vendas offline; o `total` e os preços são
+> recalculados com o catálogo autoritativo. Não há outbox: a publicação SQS é
+> best-effort após o commit (ADR-005) e o replay de `Idempotency-Key` não
+> duplica a reserva.
 
 ---
 
@@ -184,8 +262,17 @@ service EstoqueService {
   rpc CheckAndReserve (ReservaRequest)  returns (ReservaResponse);
   rpc ReleaseReserva  (ReleaseRequest)  returns (ReleaseResponse);
   rpc ConsultarItem   (ItemRequest)     returns (ItemResponse);
+  // Escrow offline-first (ADR-009): cota por terminal
+  rpc AlocarCotaTerminal (AlocarCotaRequest) returns (AlocarCotaResponse);
+  rpc ConfirmarConsumoCota (ConfirmarConsumoCotaRequest) returns (ConfirmarConsumoCotaResponse);
+  rpc DevolverOuRevogarCota (DevolverCotaRequest) returns (DevolverCotaResponse);
+  rpc ListarCotasBarraca (ListarCotasRequest) returns (ListarCotasResponse);
 }
 ```
+
+> O lock usa `lock:estoque:{barraca_id}:{item_id}` (ADR-004) e a cota é
+> conciliada por `(barraca_id, item_id, terminal_id)`; a soma das cotas e o
+> saldo disponível são a visão física do estoque.
 
 **Fluxo de reserva com exclusão mútua:**
 
@@ -248,6 +335,21 @@ cotas_terminais (id UUID PK, barraca_id UUID NOT NULL,
 > As migrations rodam no startup do container (`RUN_MIGRATIONS=true`) e são
 > replicadas via WAL streaming para a `postgres-replica` (ADR-007).
 
+### 3.4 servico-notificacoes
+
+| Atributo | Detalhe |
+|---|---|
+| **Linguagem** | Python 3.12 |
+| **Framework** | FastAPI + consumidor SQS |
+| **Porta** | 8003 (HTTP de diagnóstico) |
+| **Consumo** | `caixanamao-pedidos-criados`, `caixanamao-estoque-atualizado` e DLQ |
+| **Responsabilidade** | Consumir eventos pós-commit e entregar canais de notificação sem bloquear a venda |
+
+O consumidor reivindica a idempotência **antes** do efeito externo, trata
+eventos inválidos como poison pills (DLQ) e usa Redis/armazenamento local como
+fallback de claim. A indisponibilidade do consumidor não impede a venda; a
+fila e a DLQ preservam a recuperação assíncrona.
+
 ---
 
 ## 4. Comunicação entre Serviços
@@ -260,7 +362,11 @@ cotas_terminais (id UUID PK, barraca_id UUID NOT NULL,
 - Rotas de negócio (pedidos) são acessadas em `servico-pedidos` (porta 8000)
 - O `servico-pedidos` **valida o JWT localmente** (HS256 com segredo compartilhado via variável de ambiente) — sem chamada de rede ao `servico-autenticacao` no caminho crítico
 
-> **Nota:** Não existe API Gateway até a Sprint 4 (#15). Até lá, os terminais conectam-se diretamente às portas 8000 e 8001.
+> **Borda:** a Sprint 4 entregou o AWS API Gateway HTTPS (#15) e a borda
+> nginx TLS (#18). Em nuvem, o PWA pode usar GitHub Pages/S3+CloudFront e as
+> APIs o API Gateway; na topologia autocontida, `edge-tls` serve PWA e APIs na
+> mesma origem `https://<host>:8443`. Em ambos os casos, o navegador nunca
+> acessa os backends HTTP diretamente em produção.
 
 ### 4.2 gRPC (interna — serviço → serviço)
 
@@ -361,8 +467,10 @@ Terminal                servico-pedidos           servico-autenticacao
 - Tokens JWT com expiração curta (15 min para access, 7 dias para refresh)
 - Algoritmo: **HS256** com segredo compartilhado via variável de ambiente `JWT_SECRET`
 - Validação **local** no `servico-pedidos` — sem chamada de rede ao `servico-autenticacao` no caminho crítico (decisão de latência — ver ADR-001)
-- `POST /auth/validate` reservado para introspecção/revogação futura (Sprint 4+)
-- Stateless: nenhum estado de sessão no `servico-pedidos`
+- OAuth 2.0 Authorization Code + PKCE (`S256`) para Google/GitHub; o backend troca o `code` e nunca expõe `client_secret`
+- `state` persistido no PostgreSQL, expiração de 10 min e consumo one-time; `refresh_token` opaco com hash persistido
+- `ADMIN` vê a trilha global; `BARRACA` vê apenas o próprio `barraca_id` (RBAC no servidor)
+- Stateless no caminho crítico: nenhum estado de sessão no `servico-pedidos`
 
 > **Nota de infraestrutura:** o API Gateway HTTP API **HTTPS** foi entregue na Sprint 4 (#15 — ver `docs/api-gateway-aws.md`) e expõe `/auth` e as rotas de pedidos em `https://<api-id>.execute-api.us-east-1.amazonaws.com`. Alternativamente, a **borda Nginx TLS** (§7.3) serve o PWA e as APIs na mesma origem `https://<host>:8443`, sem depender do API Gateway.
 
@@ -385,9 +493,13 @@ replicacao-init      → one-shot: cria papel replicator + slot físico
 redis:7              → porta 6379
 
 # Microsserviços:
-servico-autenticacao  → porta 8001
-servico-pedidos       → porta 8000
-servico-estoque       → portas 8002 (HTTP) e 50051 (gRPC)
+servico-autenticacao   → porta 8001 (HTTP; API Gateway em nuvem)
+servico-pedidos        → porta 8000 (HTTP; loopback na borda TLS)
+servico-estoque        → portas 8002 (HTTP) e 50051 (gRPC)
+servico-notificacoes   → porta 8003 (diagnóstico; consumidor SQS)
+frontend-pwa           → porta 8080 (HTTP local) / 8081 (loopback homolog)
+edge-tls               → portas 8080 (redirect) e 8443 (TLS)
+localstack             → porta 4566 (opcional; SQS em dev)
 ```
 
 Variáveis sensíveis (senhas, segredos JWT) são injetadas via arquivo `.env`
@@ -425,7 +537,13 @@ Procedimento operacional e evidências: [`docs/deploy-aws.md`](./deploy-aws.md) 
 
 ---
 
-## 9. Glossário
+## 9. Roadmap v2
+
+A evolução planejada para SaaS multi-loja, CI/CD, TLS 443 e alta disponibilidade
+está registrada na [issue #73](https://github.com/c4rlosfb/CaixaNaMao/issues/73)
+e no ADR-012. É trabalho futuro e não altera os contratos da v1.
+
+## 10. Glossário
 
 | Termo | Definição |
 |---|---|
