@@ -140,6 +140,7 @@ gerar_segredo() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 if [ ! -f .env ]; then
     echo "==> criando .env a partir de .env.example com segredos aleatórios"
     cp .env.example .env
+    chmod 600 .env
     sed -i "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(gerar_segredo)|" .env
     sed -i "s|^PEDIDOS_DB_PASSWORD=.*|PEDIDOS_DB_PASSWORD=$(gerar_segredo)|" .env
     sed -i "s|^ESTOQUE_DB_PASSWORD=.*|ESTOQUE_DB_PASSWORD=$(gerar_segredo)|" .env
@@ -147,7 +148,9 @@ if [ ! -f .env ]; then
     sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(gerar_segredo)|" .env
     sed -i "s|^REPLICATION_PASSWORD=.*|REPLICATION_PASSWORD=$(gerar_segredo)|" .env
     sed -i "s|^INTERNAL_AUDIT_TOKEN=.*|INTERNAL_AUDIT_TOKEN=$(gerar_segredo)|" .env
-    echo "    .env criado (não versionado). Para trocar valores: edite .env e rode de novo."
+    sed -i "s|^SEED_ADMIN_SENHA=.*|SEED_ADMIN_SENHA=$(gerar_segredo)|" .env
+    sed -i "s|^SEED_BARRACA_SENHA=.*|SEED_BARRACA_SENHA=$(gerar_segredo)|" .env
+    echo "    .env criado (chmod 600, não versionado) com credenciais rotacionadas. Consulte .env para obter SEED_ADMIN_SENHA/SEED_BARRACA_SENHA."
 else
     echo "==> usando o .env existente"
     if ! grep -Eq '^INTERNAL_AUDIT_TOKEN=[[:space:]]*[^[:space:]]+' .env; then

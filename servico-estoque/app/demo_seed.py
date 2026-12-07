@@ -10,8 +10,10 @@ import uuid
 from decimal import Decimal
 from typing import TypedDict
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.cota_terminal import CotaTerminal
 from app.models.item import Item
 from app.tenancy import BARRACA_01_ID, BARRACA_02_ID
 
@@ -91,6 +93,9 @@ async def executar_reestoque_demo(session: AsyncSession) -> None:
     Reset de demonstração (não é auditoria): sobrescreve saldos na tabela `itens`
     sem alterar o ledger `movimentacoes`. Executar apenas com o sistema ocioso.
     """
+    ids_demo = [dados["id"] for dados in ITENS_SEED_DEMO]
+    await session.execute(delete(CotaTerminal).where(CotaTerminal.item_id.in_(ids_demo)))
+
     for dados in ITENS_SEED_DEMO:
         existente = await session.get(Item, dados["id"])
         if existente is None:
