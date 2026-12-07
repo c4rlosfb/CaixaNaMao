@@ -11,6 +11,7 @@ const estadoRede = {
   terminalId: null,
   onTokenRefreshed: null,
   onAuthExpired: null,
+  sessaoVersao: 0,
 };
 
 let refreshEmAndamento = null;
@@ -26,8 +27,17 @@ export function configurarClienteApi({
 }) {
   if (typeof modoOfflineForcado === "boolean") estadoRede.modoOfflineForcado = modoOfflineForcado;
   if (typeof modoDemoLocal === "boolean") estadoRede.modoDemoLocal = modoDemoLocal;
+  const alterouAuth =
+    (token !== undefined && token !== estadoRede.token) ||
+    (refreshToken !== undefined && refreshToken !== estadoRede.refreshToken);
   if (token !== undefined) estadoRede.token = token;
   if (refreshToken !== undefined) estadoRede.refreshToken = refreshToken;
+  if (alterouAuth) {
+    estadoRede.sessaoVersao += 1;
+    if (!estadoRede.token && !estadoRede.refreshToken) {
+      refreshEmAndamento = null;
+    }
+  }
   if (terminalId !== undefined) estadoRede.terminalId = terminalId;
   if (onTokenRefreshed !== undefined) estadoRede.onTokenRefreshed = onTokenRefreshed;
   if (onAuthExpired !== undefined) estadoRede.onAuthExpired = onAuthExpired;
@@ -37,12 +47,26 @@ export function isOffline() {
   return !navigator.onLine || estadoRede.modoOfflineForcado;
 }
 
+async function notificarSessaoExpirada(versaoEsperada) {
+  if (versaoEsperada !== estadoRede.sessaoVersao) return;
+  estadoRede.sessaoVersao += 1;
+  estadoRede.token = null;
+  estadoRede.refreshToken = null;
+  refreshEmAndamento = null;
+  if (typeof estadoRede.onAuthExpired === "function") {
+    await estadoRede.onAuthExpired();
+  }
+}
+
 async function tentarRenovarToken() {
   if (!estadoRede.refreshToken) return false;
   if (refreshEmAndamento) return refreshEmAndamento;
 
-  refreshEmAndamento = (async () => {
-    const refreshTokenAtual = estadoRede.refreshToken;
+  const versaoInicio = estadoRede.sessaoVersao;
+  const refreshTokenAtual = estadoRede.refreshToken;
+  let promessaAtual = null;
+
+  promessaAtual = (async () => {
     try {
       let data = null;
       let statusCode = 0;
@@ -76,6 +100,11 @@ async function tentarRenovarToken() {
         }
       }
 
+      // Se houve logout ou nova autenticação enquanto o refresh estava em voo, descarta o resultado.
+      if (versaoInicio !== estadoRede.sessaoVersao) {
+        return false;
+      }
+
       if (statusCode >= 200 && statusCode < 300 && data?.access_token) {
         estadoRede.token = data.access_token;
         if (data.refresh_token) {
@@ -84,32 +113,27 @@ async function tentarRenovarToken() {
         if (typeof estadoRede.onTokenRefreshed === "function") {
           await estadoRede.onTokenRefreshed(data);
         }
-        return true;
+        return versaoInicio === estadoRede.sessaoVersao;
       }
 
       if (statusCode === 401 || statusCode === 403) {
-        estadoRede.token = null;
-        estadoRede.refreshToken = null;
-        if (typeof estadoRede.onAuthExpired === "function") {
-          await estadoRede.onAuthExpired();
-        }
+        await notificarSessaoExpirada(versaoInicio);
       }
       return false;
     } catch (err) {
-      if (err && (err.status === 401 || err.status === 403)) {
-        estadoRede.token = null;
-        estadoRede.refreshToken = null;
-        if (typeof estadoRede.onAuthExpired === "function") {
-          await estadoRede.onAuthExpired();
-        }
+      if (versaoInicio === estadoRede.sessaoVersao && err && (err.status === 401 || err.status === 403)) {
+        await notificarSessaoExpirada(versaoInicio);
       }
       return false;
     } finally {
-      refreshEmAndamento = null;
+      if (refreshEmAndamento === promessaAtual) {
+        refreshEmAndamento = null;
+      }
     }
   })();
 
-  return refreshEmAndamento;
+  refreshEmAndamento = promessaAtual;
+  return promessaAtual;
 }
 
 async function request(
@@ -119,6 +143,7 @@ async function request(
   { idempotencyKey = null, requireOnline = true, _isRetry = false } = {}
 ) {
   const correlationId = gerarUUID();
+  const versaoRequisicao = estadoRede.sessaoVersao;
 
   if (requireOnline && isOffline()) {
     throw { status: 0, offline: true, message: "Dispositivo em modo offline." };
@@ -134,10 +159,16 @@ async function request(
         correlationId,
       });
     } catch (err) {
-      if (err?.status === 401 && !_isRetry && !path.startsWith("/auth/") && estadoRede.refreshToken) {
-        const renovado = await tentarRenovarToken();
-        if (renovado) {
-          return request(method, path, body, { idempotencyKey, requireOnline, _isRetry: true });
+      if (err?.status === 401 && !path.startsWith("/auth/")) {
+        if (!_isRetry && estadoRede.refreshToken) {
+          const renovado = await tentarRenovarToken();
+          if (renovado && versaoRequisicao === estadoRede.sessaoVersao) {
+            return request(method, path, body, { idempotencyKey, requireOnline, _isRetry: true });
+          }
+          throw { status: 401, authExpired: true, message: "Sessão expirada. Faça login novamente." };
+        }
+        if (versaoRequisicao === estadoRede.sessaoVersao && (estadoRede.token || estadoRede.refreshToken || _isRetry)) {
+          await notificarSessaoExpirada(versaoRequisicao);
         }
         throw { status: 401, authExpired: true, message: "Sessão expirada. Faça login novamente." };
       }
@@ -182,10 +213,22 @@ async function request(
   }
 
   if (!response.ok) {
-    if (response.status === 401 && !_isRetry && !path.startsWith("/auth/") && estadoRede.refreshToken) {
-      const renovado = await tentarRenovarToken();
-      if (renovado) {
-        return request(method, path, body, { idempotencyKey, requireOnline, _isRetry: true });
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      if (!_isRetry && estadoRede.refreshToken) {
+        const renovado = await tentarRenovarToken();
+        if (renovado && versaoRequisicao === estadoRede.sessaoVersao) {
+          return request(method, path, body, { idempotencyKey, requireOnline, _isRetry: true });
+        }
+        throw {
+          status: 401,
+          authExpired: true,
+          correlationId: respCorrelation,
+          data,
+          message: "Sessão expirada. Faça login novamente.",
+        };
+      }
+      if (versaoRequisicao === estadoRede.sessaoVersao && (estadoRede.token || estadoRede.refreshToken || _isRetry)) {
+        await notificarSessaoExpirada(versaoRequisicao);
       }
       throw {
         status: 401,
