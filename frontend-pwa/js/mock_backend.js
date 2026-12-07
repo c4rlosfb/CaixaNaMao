@@ -456,7 +456,12 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
 function aplicarDevolucaoCotaDemo(estado, barracaId, terminalId, itens) {
   const solicitados = Array.isArray(itens) ? itens : [];
   if (solicitados.length > 0) {
+    const vistos = new Set();
     for (const req of solicitados) {
+      if (vistos.has(req.item_id)) {
+        throw { status: 422, message: "Itens duplicados na devolução de cota não são permitidos." };
+      }
+      vistos.add(req.item_id);
       const qtd = Number(req.quantidade || 0);
       if (!Number.isInteger(qtd) || qtd <= 0) {
         throw { status: 400, message: "Quantidade de devolução deve ser maior que zero." };

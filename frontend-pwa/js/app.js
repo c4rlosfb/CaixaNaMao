@@ -459,6 +459,7 @@ async function onTokenRefreshed(novosDados) {
 
 async function encerrarSessaoLocal({ motivo = null } = {}) {
   fecharModalCota();
+  fecharModalDevolverCota();
   await limparSessaoAuth();
   limparEstadoPkce();
   state.auth = null;
@@ -534,6 +535,24 @@ function fecharModalDevolverCota() {
   if (lista) lista.innerHTML = "";
 }
 
+function reconciliarCarrinhoComCotas() {
+  let alterou = false;
+  for (const [itemId, entry] of Array.from(state.carrinho.entries())) {
+    const itemCatalogo = state.catalogo.find((i) => i.item_id === itemId);
+    const disponivel = Number(itemCatalogo?.cota_local_disponivel || 0);
+    if (disponivel <= 0) {
+      state.carrinho.delete(itemId);
+      alterou = true;
+    } else if (entry.quantidade > disponivel) {
+      state.carrinho.set(itemId, { ...entry, quantidade: disponivel });
+      alterou = true;
+    }
+  }
+  if (alterou) {
+    renderizarCarrinho();
+  }
+}
+
 async function confirmarDevolverCota() {
   const inputs = Array.from(document.querySelectorAll(".input-devolver-qtd"));
   const itens = [];
@@ -561,6 +580,7 @@ async function confirmarDevolverCota() {
   try {
     await api.devolverCota(state.terminalId, itens);
     await sincronizarCatalogoECotasOnline();
+    reconciliarCarrinhoComCotas();
     fecharModalDevolverCota();
     toast("Cota selecionada devolvida ao estoque da barraca!", "success");
   } catch (err) {
@@ -575,6 +595,7 @@ async function confirmarDevolverTudoCota() {
   try {
     await api.devolverCota(state.terminalId, []);
     await sincronizarCatalogoECotasOnline();
+    reconciliarCarrinhoComCotas();
     fecharModalDevolverCota();
     toast("Toda a cota restante foi devolvida ao estoque da barraca.", "success");
   } catch (err) {
