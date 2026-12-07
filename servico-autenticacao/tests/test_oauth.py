@@ -111,14 +111,19 @@ async def test_login_rejeita_redirect_arbitrario_quando_allowlist_vazia(
     monkeypatch.setattr(settings, "oauth_redirect_uri", REDIRECT)
     challenge = oauth.calcular_code_challenge(oauth.gerar_state())
 
-    recusado = await client.get(
-        "/auth/oauth/google/login",
-        params={
-            "code_challenge": challenge,
-            "redirect_uri": "https://evil.example/steal",
-        },
-    )
-    assert recusado.status_code == 400
+    for uri_invalida in (
+        "https://evil.example/steal",
+        "ftp://localhost:8443/",
+        "https://outro-host.local:8443/",
+    ):
+        recusado = await client.get(
+            "/auth/oauth/google/login",
+            params={
+                "code_challenge": challenge,
+                "redirect_uri": uri_invalida,
+            },
+        )
+        assert recusado.status_code == 400
 
     aceito = await client.get(
         "/auth/oauth/google/login",

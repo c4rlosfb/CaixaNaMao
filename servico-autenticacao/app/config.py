@@ -96,7 +96,7 @@ class Settings(BaseSettings):
 
     @property
     def oauth_allowed_redirect_uris_list(self) -> list[str]:
-        """Allowlist exata de redirect URIs; vazia = validação só de esquema/host."""
+        """Allowlist exata de redirect URIs; vazia = fail-closed (só OAUTH_REDIRECT_URI)."""
         return [
             uri.strip()
             for uri in self.oauth_allowed_redirect_uris.split(",")

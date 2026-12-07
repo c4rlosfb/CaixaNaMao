@@ -479,7 +479,7 @@ class PedidoService:
                         "quantidade": i.quantidade,
                         "preco_unitario": str(i.preco_unitario),
                     }
-                    for i in venda.itens
+                    for i in itens_normalizados
                 ],
                 correlation_id=get_correlation_id(),
                 request_id=get_request_id(),
