@@ -648,3 +648,44 @@ O caixa é operado por pessoas diferentes em uma mesma barraca (modelo multi-ten
 - **Guardar o `state` apenas em memória do processo:** inviabiliza múltiplos workers/restart e permite replay/CSRF; por isso o state é persistido no PostgreSQL com TTL e consumo one-time.
 - **Auditoria síncrona no caminho de venda:** acoplaria a disponibilidade do caixa à do coletor de auditoria; a emissão é best-effort e o dado de negócio permanece no banco do serviço.
 
+
+
+## ADR-012: Roadmap de evolução v2 (SaaS multi-loja, CI/CD, TLS 443 e HA)
+
+**Status:** Proposto — planejamento de trabalho futuro
+**Sprint:** pós-Sprint 5 — issue #73
+
+### Contexto
+
+A v1 entrega os contratos e invariantes da Sprint 5 (multi-tenancy por
+`barraca_id`, Escrow offline-first, OAuth/PKCE, auditoria append-only e
+replicação PostgreSQL) dentro das restrições do AWS Academy Sandbox
+(`t3.micro`). Uma operação SaaS comercial exige organizações (`loja_id`),
+autoatendimento, pipeline automatizado, TLS confiável na porta 443 e
+desacoplamento do estado da instância única.
+
+A issue #73 foi classificada explicitamente como **Roadmap / Trabalho Futuro
+(v2)**. Implementá-la nesta entrega violaria a estabilidade dos contratos e das
+migrations da Sprint 5.
+
+### Decisão
+
+1. Congelar a v1 acadêmica como baseline de contratos e evidências.
+2. Registrar o roadmap v2 em [`docs/roadmap-v2.md`](roadmap-v2.md), com fases
+   incrementais: identidade/migração, operadores+catálogo, CI/CD+TLS e HA.
+3. Não implementar multi-tenancy de 3 níveis, certificado público, RDS,
+   ElastiCache ou ALB nesta entrega; cada fase será uma issue própria com
+   critérios de saída executáveis.
+4. Manter `barraca_id` como fronteira de estoque/cotas/auditoria e adicionar
+   `loja_id` apenas como fronteira administrativa na v2, com backfill e
+   migration reversível.
+
+### Consequências
+
+- **Positivas:** evita uma mudança de arquitetura incompatível com a entrega
+  acadêmica; deixa o caminho de produção explícito e revisável.
+- **Negativas:** a v2 não estará pronta após esta PR; custos e esforço de
+  RDS/ElastiCache/ACM precisam de uma sessão AWS apropriada.
+- **Operação:** a v1 continua sendo a referência de deploy e demonstração;
+  o roadmap não altera nenhum contrato em produção.
+
