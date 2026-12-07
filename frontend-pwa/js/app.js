@@ -353,8 +353,7 @@ async function confirmarVendaLocal() {
     if (isOffline()) {
       toast(`Venda registrada offline (${venda.pedido_id.slice(0, 8)}). Aguardando reconexão.`, "success");
     } else {
-      toast(`Venda registrada (${venda.pedido_id.slice(0, 8)}). Sincronizando...`, "success");
-      void sincronizarFilaAgora({ silencioso: true });
+      sincronizarFilaAgora({ silencioso: true }).catch(() => {});
     }
   } catch (err) {
     toast(err.message || "Falha ao registrar venda local.", "error");
@@ -367,18 +366,20 @@ async function sincronizarFilaAgora({ silencioso = false } = {}) {
     state.syncReexecutar = true;
     return;
   }
-  const pendentes = await listarVendasPendentes(state.auth.barraca_id);
-  if (!pendentes.length) {
-    if (!silencioso) toast("Não há vendas pendentes para sincronizar.", "info");
-    return;
-  }
 
   state.sincronizando = true;
   state.syncReexecutar = false;
   let syncConcluidoSemErro = false;
-  atualizarBarraStatus();
 
   try {
+    const pendentes = await listarVendasPendentes(state.auth.barraca_id);
+    if (!pendentes.length) {
+      if (!silencioso) toast("Não há vendas pendentes para sincronizar.", "info");
+      return;
+    }
+
+    atualizarBarraStatus();
+
     const payload = {
       terminal_id: state.terminalId,
       vendas: pendentes.map((v) => ({
@@ -426,7 +427,7 @@ async function sincronizarFilaAgora({ silencioso = false } = {}) {
     atualizarBarraStatus();
     if (syncConcluidoSemErro && state.syncReexecutar && !isOffline() && state.auth?.role === "BARRACA") {
       state.syncReexecutar = false;
-      void sincronizarFilaAgora({ silencioso: true });
+      sincronizarFilaAgora({ silencioso: true }).catch(() => {});
     } else {
       state.syncReexecutar = false;
     }
