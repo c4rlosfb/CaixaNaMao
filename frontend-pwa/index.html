@@ -3,84 +3,146 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta id="meta-theme-color" name="theme-color" content="#0B2A36" />
   <title>CaixaNaMão — PWA Offline-First</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body>
-  <!-- Barra superior permanente -->
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-icon">⚡</div>
+<body class="view-login">
+  <!-- ===================================================================== -->
+  <!-- TELA 1: Login Split-Screen Imersivo (Sandbox-Ready & OAuth 2.0 PKCE)  -->
+  <!-- ===================================================================== -->
+  <section id="tela-login" class="login-layout">
+    <!-- Painel Esquerdo de Marca & Telemetria Viva -->
+    <div class="brand-panel">
+      <div class="brand-lockup">
+        <div class="brand-mark brand-mark-lg" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M10.5 4.2C10.5 3.54 11.04 3 11.7 3H13.6C14.1 4.1 15.15 4.75 16.35 4.75C17.55 4.75 18.6 4.1 19.1 3H21.0C21.5 4.1 22.55 4.75 23.75 4.75C24.5 4.75 25.18 4.46 25.68 3.98C26.15 4.2 26.5 4.68 26.5 5.25V16.6L20.1 22.4C19.6 22.85 18.95 23.1 18.25 23.1H17.6C17.9 22.15 17.7 21.05 16.95 20.3L14.2 18.1C13.15 17.25 11.8 16.9 10.5 17.1V4.2ZM14.2 9.5C13.54 9.5 13 10.04 13 10.7C13 11.36 13.54 11.9 14.2 11.9H22.2C22.86 11.9 23.4 11.36 23.4 10.7C23.4 10.04 22.86 9.5 22.2 9.5H14.2ZM14.2 14.2C13.54 14.2 13 14.74 13 15.4C13 16.06 13.54 16.6 14.2 16.6H19.4C20.06 16.6 20.6 16.06 20.6 15.4C20.6 14.74 20.06 14.2 19.4 14.2H14.2Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"/>
+            <path d="M5.2 23.8V21.9C5.2 19.9 6.8 18.3 8.8 18.3H10.6C11.55 18.3 12.48 18.62 13.22 19.22L15.65 21.15C16.35 21.72 16.28 22.82 15.52 23.28C15.16 23.5 14.74 23.62 14.3 23.62H11.9C11.24 23.62 10.7 24.16 10.7 24.82C10.7 25.48 11.24 26.02 11.9 26.02H17.5C18.42 26.02 19.3 25.67 19.98 25.04L25.35 20.1C26.25 19.28 27.66 19.36 28.45 20.28C29.2 21.15 29.12 22.46 28.28 23.23L21.9 28.78C20.92 29.58 19.68 30 18.4 30H9.6C7.17 30 5.2 28.03 5.2 25.6V23.8Z" fill="currentColor"/>
+          </svg>
+        </div>
         <div>
-          <h1 class="brand-title">CaixaNaMão PWA</h1>
-          <p class="brand-sub">Offline-First • Padrão Escrow &amp; IndexedDB</p>
+          <div class="brand-name-row">
+            <span class="brand-name">CaixaNaMão</span>
+            <span class="brand-pill">PWA · Offline-First</span>
+          </div>
+          <p class="brand-tagline">Padrão Escrow &amp; IndexedDB Local</p>
         </div>
       </div>
 
-      <div class="status-bar">
-        <span id="badge-conectividade" class="badge badge-online">🟢 ONLINE</span>
-        <button id="btn-toggle-offline" type="button" class="btn btn-outline btn-sm">
-          Forçar Modo Offline
-        </button>
-        <span id="badge-fila-sync" class="badge badge-pending">
-          Fila de Sync: 0 vendas pendentes
-        </span>
-        <span id="badge-terminal-curto" class="badge mono" title="Identidade persistente do aparelho (terminal_id)">
-          TID: --------
-        </span>
-        <span id="badge-usuario" class="badge hidden"></span>
-        <button id="btn-sair" type="button" class="btn btn-outline btn-sm hidden">Sair</button>
+      <div class="hero-block">
+        <div class="hero-kicker">
+          <span class="kicker-line"></span>
+          Sistema de Caixa Distribuído
+        </div>
+        <h1 class="hero-headline">
+          Venda contínua, mesmo <em>sem internet.</em>
+        </h1>
+        <p class="hero-desc">
+          Operação de barraca com cotas locais isoladas via padrão Escrow, fila idempotente no IndexedDB e autenticação OAuth 2.0 auditável.
+        </p>
+        <div class="pill-strip">
+          <span class="feature-chip"><span class="chip-dot"></span>Escrow por Aparelho</span>
+          <span class="feature-chip"><span class="chip-dot gold"></span>UUIDv4 Idempotente</span>
+          <span class="feature-chip"><span class="chip-dot sage"></span>Trilha X-Correlation-ID</span>
+        </div>
+      </div>
+
+      <div class="terminal-glass">
+        <div class="tg-top">
+          <div class="tg-left">
+            <span id="login-badge-conectividade" class="live-pill">
+              <span class="live-dot"></span>
+              ONLINE
+            </span>
+            <span id="login-badge-fila-sync" class="tg-queue">Fila: 0 pendentes</span>
+          </div>
+          <button id="login-btn-toggle-offline" type="button" class="btn-offline-glass">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="2" y1="2" x2="22" y2="22"></line>
+              <path d="M8.5 16.5a5 5 0 0 1 7 0"></path>
+              <path d="M2 8.82a15 15 0 0 1 4.17-2.65"></path>
+              <path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"></path>
+              <line x1="12" y1="20" x2="12.01" y2="20"></line>
+            </svg>
+            <span class="btn-offline-label">Forçar Offline</span>
+          </button>
+        </div>
+
+        <div class="tg-label-row">
+          <span class="tg-label">Identidade Persistente (IndexedDB)</span>
+          <span class="tg-escrow-tag">Escrow pronto</span>
+        </div>
+        <div id="login-terminal-id" class="tg-id mono">--------</div>
+        <div class="tg-caption">
+          <span class="mono">terminal_id</span> mantido fixo após logout para isolar cotas Escrow deste terminal.
+        </div>
       </div>
     </div>
-  </header>
 
-  <main class="container">
-    <!-- ===================================================================== -->
-    <!-- TELA 1: Login & Configuracao de Endpoint (Sandbox-Ready)              -->
-    <!-- ===================================================================== -->
-    <section id="tela-login" class="login-wrapper">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Acessar Terminal ou Painel ADMIN</h2>
-            <p class="card-subtitle">Login OAuth 2.0 (PKCE) com rastreio de auditoria ou credencial local de contingência</p>
-          </div>
-        </div>
+    <!-- Painel Direito: Formulário Limpo -->
+    <div class="form-panel">
+      <div class="auth-card">
+        <h2 class="auth-title">Acessar Terminal ou Painel Admin</h2>
+        <p class="auth-sub">Entre com identidade auditável ou credencial local de contingência.</p>
 
         <!-- Login OAuth 2.0 (Authorization Code + PKCE S256 — Issue #64) -->
-        <div class="oauth-box">
-          <p class="oauth-label">Acesso recomendado com identidade auditável (OAuth 2.0 + PKCE)</p>
-          <div class="oauth-actions">
-            <button id="btn-oauth-google" type="button" class="btn btn-oauth">
-              🔐 Entrar com Google (OAuth 2.0)
+        <div class="oauth-wrap">
+          <div class="oauth-head">
+            <span class="mini-label">Acesso recomendado · OAuth 2.0 + PKCE</span>
+            <span class="audit-tag">Auditável</span>
+          </div>
+          <div class="oauth-grid">
+            <button id="btn-oauth-google" type="button" class="btn-oauth">
+              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+              </svg>
+              Continuar com Google
             </button>
-            <button id="btn-oauth-github" type="button" class="btn btn-oauth">
-              🔐 Entrar com GitHub (OAuth 2.0)
+            <button id="btn-oauth-github" type="button" class="btn-oauth">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.03 11.03 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.07.78 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+              </svg>
+              Continuar com GitHub
             </button>
           </div>
         </div>
 
-        <div class="divider"><span>ou entrar com credencial local (contingência / offline)</span></div>
+        <div class="divider"><span>ou acesso local (contingência / offline)</span></div>
 
-        <form id="form-login">
-          <div class="form-group">
-            <label class="form-label" for="login-usuario">Login (Barraca ou ADMIN)</label>
+        <form id="form-login" class="form-stack">
+          <div class="field">
+            <label class="field-label" for="login-usuario">Login (Barraca ou ADMIN)</label>
             <input id="login-usuario" class="input" type="text" autocomplete="username" placeholder="ex: barraca01 ou admin" required />
           </div>
 
-          <div class="form-group">
-            <label class="form-label" for="login-senha">Senha</label>
-            <input id="login-senha" class="input" type="password" autocomplete="current-password" placeholder="••••••" required />
+          <div class="field">
+            <label class="field-label" for="login-senha">Senha</label>
+            <input id="login-senha" class="input" type="password" autocomplete="current-password" placeholder="••••••••" required />
           </div>
 
-          <details id="detalhes-endpoint">
-            <summary>URL da API Backend (configurável em runtime para EC2 / API Gateway)</summary>
-            <div class="form-group">
-              <label class="form-label" for="input-api-url">URL Base da API HTTPS/HTTP</label>
+          <details id="detalhes-endpoint" class="accordion-card">
+            <summary class="accordion-summary">
+              <span class="accordion-left">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                  <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                  <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                  <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                </svg>
+                URL da API Backend (EC2 / API Gateway)
+              </span>
+              <svg class="accordion-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </summary>
+            <div class="accordion-body">
+              <label class="field-label" for="input-api-url">URL Base da API HTTPS/HTTP</label>
               <div class="row-inline">
                 <input id="input-api-url" class="input mono" type="url" placeholder="https://xxxx.execute-api.us-east-1.amazonaws.com" style="flex:1;" />
                 <button id="btn-salvar-api-url" type="button" class="btn btn-outline btn-sm">Salvar</button>
@@ -90,328 +152,608 @@
             </div>
           </details>
 
-          <div class="form-group">
-            <label class="checkbox-row">
-              <input id="chk-modo-demo" type="checkbox" />
-              <span>
-                <strong>Modo Demo Local (Backend Simulado)</strong> — opcional para testar offline, 2 barracas e ADMIN sem servidor conectado (<code>barraca01/123456</code>, <code>barraca02/123456</code>, <code>admin/admin123</code>).
+          <div class="demo-panel">
+            <label class="demo-row" for="chk-modo-demo">
+              <div>
+                <div class="demo-title">Modo Demo Local</div>
+                <div class="demo-hint">Backend simulado offline sem servidor</div>
+              </div>
+              <span class="toggle-switch">
+                <input id="chk-modo-demo" type="checkbox" />
+                <span class="toggle-track"><span class="toggle-knob"></span></span>
               </span>
             </label>
+            <div id="demo-quick-chips" class="quick-chips hidden">
+              <span class="quick-lbl">Preencher:</span>
+              <button type="button" class="q-chip mono" data-demo-login="barraca01" data-demo-pass="123456">barraca01</button>
+              <button type="button" class="q-chip mono" data-demo-login="barraca02" data-demo-pass="123456">barraca02</button>
+              <button type="button" class="q-chip mono" data-demo-login="admin" data-demo-pass="admin123">admin</button>
+            </div>
           </div>
 
-          <button id="btn-entrar" type="submit" class="btn btn-primary btn-full">Entrar</button>
+          <button id="btn-entrar" type="submit" class="btn btn-accent btn-full btn-lg">
+            Entrar
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+              <polyline points="12 5 19 12 12 19"></polyline>
+            </svg>
+          </button>
         </form>
-
-        <div class="alert alert-info" style="margin-top:14px; margin-bottom:0;">
-          <strong>terminal_id deste aparelho:</strong>
-          <span id="login-terminal-id" class="mono"></span><br />
-          <span style="color:var(--text-muted);">Mantido fixo no IndexedDB mesmo após logout/login para isolar cotas Escrow por dispositivo.</span>
-        </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <!-- ===================================================================== -->
-    <!-- TELA 2: PDV da Barraca (Operacao Online & Offline)                    -->
-    <!-- ===================================================================== -->
-    <section id="tela-pdv" class="hidden">
-      <div class="tabs">
-        <button id="tab-pdv-operacao" type="button" class="tab-btn active">🛒 PDV &amp; Fila Offline</button>
-        <button id="tab-pdv-auditoria" type="button" class="tab-btn">📋 Auditoria de Ações</button>
-      </div>
-
-      <div id="pdv-pane-operacao">
-      <div class="card" style="margin-bottom:18px;">
-        <div class="card-header">
-          <div>
-            <h2 id="pdv-titulo-barraca" class="card-title">PDV da Barraca</h2>
-            <p class="card-subtitle">
-              Vendas consomem exclusivamente a <strong>cota_local_disponivel</strong> no IndexedDB quando offline (zero conflito).
-            </p>
+  <!-- ===================================================================== -->
+  <!-- SHELL AUTENTICADO: Sidebar Petróleo + Palco Alabastro / Dusk Offline  -->
+  <!-- ===================================================================== -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="app-sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="sb-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="21" height="21" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M10.5 4.2C10.5 3.54 11.04 3 11.7 3H13.6C14.1 4.1 15.15 4.75 16.35 4.75C17.55 4.75 18.6 4.1 19.1 3H21.0C21.5 4.1 22.55 4.75 23.75 4.75C24.5 4.75 25.18 4.46 25.68 3.98C26.15 4.2 26.5 4.68 26.5 5.25V16.6L20.1 22.4C19.6 22.85 18.95 23.1 18.25 23.1H17.6C17.9 22.15 17.7 21.05 16.95 20.3L14.2 18.1C13.15 17.25 11.8 16.9 10.5 17.1V4.2ZM14.2 9.5C13.54 9.5 13 10.04 13 10.7C13 11.36 13.54 11.9 14.2 11.9H22.2C22.86 11.9 23.4 11.36 23.4 10.7C23.4 10.04 22.86 9.5 22.2 9.5H14.2ZM14.2 14.2C13.54 14.2 13 14.74 13 15.4C13 16.06 13.54 16.6 14.2 16.6H19.4C20.06 16.6 20.6 16.06 20.6 15.4C20.6 14.74 20.06 14.2 19.4 14.2H14.2Z" fill="currentColor" fill-rule="evenodd" clip-rule="evenodd"/>
+              <path d="M5.2 23.8V21.9C5.2 19.9 6.8 18.3 8.8 18.3H10.6C11.55 18.3 12.48 18.62 13.22 19.22L15.65 21.15C16.35 21.72 16.28 22.82 15.52 23.28C15.16 23.5 14.74 23.62 14.3 23.62H11.9C11.24 23.62 10.7 24.16 10.7 24.82C10.7 25.48 11.24 26.02 11.9 26.02H17.5C18.42 26.02 19.3 25.67 19.98 25.04L25.35 20.1C26.25 19.28 27.66 19.36 28.45 20.28C29.2 21.15 29.12 22.46 28.28 23.23L21.9 28.78C20.92 29.58 19.68 30 18.4 30H9.6C7.17 30 5.2 28.03 5.2 25.6V23.8Z" fill="currentColor"/>
+            </svg>
           </div>
-          <div class="row-inline">
-            <button id="btn-atualizar-catalogo" type="button" class="btn btn-outline btn-sm">
-              🔄 Atualizar Catálogo
-            </button>
-            <button id="btn-abrir-modal-cota" type="button" class="btn btn-primary btn-sm">
-              📥 Puxar Cota para este Aparelho
-            </button>
-            <button id="btn-devolver-cota" type="button" class="btn btn-warning btn-sm">
-              📤 Devolver Cota Restante
-            </button>
-            <button id="btn-sincronizar-agora" type="button" class="btn btn-success btn-sm">
-              🔄 Sincronizar Agora
-            </button>
+          <div>
+            <div class="sb-title">CaixaNaMão</div>
+            <div class="sb-sub">PWA · Escrow Local</div>
           </div>
         </div>
 
-        <div id="aviso-offline-pdv" class="alert alert-warn hidden">
-          🟠 <strong>Modo Offline ativo:</strong> operações de rede (Puxar Cota, Devolver Cota, Atualizar) estão bloqueadas, mas você pode vender normalmente usando a <strong>Cota Local</strong> alocada neste aparelho.
+        <!-- Navegação PDV -->
+        <div id="nav-pdv" class="sb-section hidden">
+          <div class="sb-kicker">Operação</div>
+          <nav class="nav-list">
+            <button id="tab-pdv-operacao" type="button" class="nav-item active">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
+                <line x1="3" y1="6" x2="21" y2="6"></line>
+                <path d="M16 10a4 4 0 0 1-8 0"></path>
+              </svg>
+              PDV &amp; Caixa
+            </button>
+            <button id="tab-pdv-auditoria" type="button" class="nav-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              Auditoria de Ações
+            </button>
+          </nav>
         </div>
 
-        <div class="grid-2">
-          <!-- Catalogo -->
-          <div>
-            <h3 class="card-title" style="margin-bottom:10px;">Catálogo &amp; Cotas Locais</h3>
-            <div id="pdv-catalogo" class="grid-products"></div>
-          </div>
+        <!-- Navegação ADMIN -->
+        <div id="nav-admin" class="sb-section hidden">
+          <div class="sb-kicker">Administração</div>
+          <nav class="nav-list">
+            <button id="tab-admin-barracas" type="button" class="nav-item active">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                <polyline points="9 22 9 12 15 12 15 22"></polyline>
+              </svg>
+              Gestão de Barracas
+            </button>
+            <button id="tab-admin-escrow" type="button" class="nav-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="M9 12l2 2 4-4"></path>
+              </svg>
+              Escrow Recovery
+            </button>
+            <button id="tab-admin-auditoria" type="button" class="nav-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              Auditoria Global
+            </button>
+          </nav>
+        </div>
 
-          <!-- Carrinho -->
-          <div class="card" style="background:var(--bg-card);">
-            <div class="card-header">
-              <h3 class="card-title">Venda Atual</h3>
-              <button id="btn-limpar-carrinho" type="button" class="btn btn-outline btn-sm">Limpar</button>
+        <!-- Widget Conectividade -->
+        <div class="sb-section sb-conn-wrap">
+          <div class="sb-kicker">Conectividade</div>
+          <div id="sb-conn-box" class="sb-box">
+            <div class="conn-top">
+              <span id="badge-conectividade" class="conn-status">
+                <span class="status-led"></span>
+                Online
+              </span>
+              <span id="sb-conn-tag" class="conn-tag">IndexedDB</span>
             </div>
-            <div id="pdv-carrinho" class="cart-list">
-              <p class="card-subtitle">Nenhum item selecionado.</p>
-            </div>
-            <div class="cart-total">
-              <span>Total</span>
-              <span id="pdv-total-carrinho">R$ 0,00</span>
-            </div>
-            <button id="btn-confirmar-venda" type="button" class="btn btn-success btn-full" disabled>
-              Confirmar Venda (Abate Cota Local)
+            <button id="btn-toggle-offline" type="button" class="btn-sim-offline">
+              Forçar Modo Offline
             </button>
+            <div id="badge-fila-sync" class="conn-queue num">
+              0 venda(s) na fila
+            </div>
+          </div>
+        </div>
+
+        <!-- Bloco Ambiente & Sync -->
+        <div class="sb-section sb-env-wrap">
+          <div class="sb-kicker">Ambiente &amp; Sync</div>
+          <div class="sb-box">
+            <div class="env-list">
+              <div class="env-row">
+                <span class="env-k">Backend</span>
+                <span id="env-backend-label" class="env-v">API Real</span>
+              </div>
+              <div class="env-row">
+                <span class="env-k">Último sync</span>
+                <span id="env-ultimo-sync" class="env-v mono">—</span>
+              </div>
+              <div class="env-row">
+                <span class="env-k">Escrow</span>
+                <span id="env-escrow-status" class="env-v ok">Íntegro</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Fila de Sync Offline -->
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h3 class="card-title">Fila de Sincronização Offline (IndexedDB)</h3>
-            <p class="card-subtitle">
-              Cada venda gera um <code>pedido_id</code> UUIDv4 idempotente e registra o <code>X-Correlation-ID</code> ao sincronizar.
-            </p>
+      <div class="sb-footer">
+        <div class="op-card">
+          <div class="op-row">
+            <div id="op-avatar" class="op-avatar">OP</div>
+            <div class="op-meta">
+              <span id="badge-usuario" class="op-name hidden"></span>
+              <span id="op-auth-sub" class="op-role">Terminal local</span>
+            </div>
           </div>
-          <button id="btn-limpar-sincronizadas" type="button" class="btn btn-outline btn-sm">
-            Limpar Sincronizadas
-          </button>
+          <span id="badge-terminal-curto" class="op-tid mono" title="Identidade persistente do aparelho (terminal_id)">
+            TID --------
+          </span>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Horário</th>
-                <th>pedido_id (UUIDv4)</th>
-                <th>Itens</th>
-                <th>Total</th>
-                <th>Status</th>
-                <th>X-Correlation-ID</th>
-              </tr>
-            </thead>
-            <tbody id="tabela-fila-sync"></tbody>
-          </table>
-        </div>
-      </div>
-      </div>
 
-      <!-- Aba 2 do PDV: Auditoria de Acoes da Barraca (Issue #64) -->
-      <div id="pdv-pane-auditoria" class="card hidden">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">📋 Auditoria de Ações da Barraca</h2>
-            <p class="card-subtitle">
-              Histórico imutável das ações da sua barraca (<code>GET /audit/acoes</code> — isolado por <code>barraca_id</code>).
-            </p>
+        <button id="btn-sair" type="button" class="btn-logout hidden">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+          Sair
+        </button>
+      </div>
+    </aside>
+
+    <!-- Palco Principal -->
+    <main id="app-main" class="main-wrap">
+      <div class="main-canvas">
+        <!-- ================================================================= -->
+        <!-- TELA 2: PDV da Barraca (Operacao Online & Offline)                -->
+        <!-- ================================================================= -->
+        <section id="tela-pdv" class="hidden">
+          <div id="pdv-pane-operacao">
+            <div id="aviso-offline-pdv" class="offline-banner hidden">
+              <div class="ob-left">
+                <span class="ob-badge">Offline · Escrow Local</span>
+                <span>Operando sem internet com <strong>cota local isolada no IndexedDB</strong> — suas vendas estão seguras e sincronizam ao reconectar.</span>
+              </div>
+              <span class="ob-right">Ações de rede bloqueadas</span>
+            </div>
+
+            <div class="page-header">
+              <div>
+                <h1 id="pdv-titulo-barraca" class="page-title">PDV da Barraca</h1>
+                <p class="page-sub">
+                  Vendas consomem exclusivamente a <code>cota_local_disponivel</code> no IndexedDB (zero conflito offline).
+                </p>
+              </div>
+              <div class="toolbar">
+                <button id="btn-atualizar-catalogo" type="button" class="btn btn-outline">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                  Atualizar
+                </button>
+                <button id="btn-devolver-cota" type="button" class="btn btn-outline">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="17 8 12 3 7 8"></polyline>
+                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                  </svg>
+                  Devolver Cota
+                </button>
+                <button id="btn-sincronizar-agora" type="button" class="btn btn-gold-soft num">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+                    <path d="M3 3v5h5"></path>
+                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+                    <path d="M16 16h5v5"></path>
+                  </svg>
+                  <span id="btn-sync-label">Sincronizar</span>
+                </button>
+                <button id="btn-abrir-modal-cota" type="button" class="btn btn-anchor">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
+                  Puxar Cota
+                </button>
+              </div>
+            </div>
+
+            <!-- Faixa de 3 KPIs Dinâmicos -->
+            <div class="kpi-ribbon">
+              <div class="kpi-card pos">
+                <div>
+                  <div class="kpi-label">Cota Local Alocada</div>
+                  <div id="kpi-cota-total" class="kpi-value num">0 un</div>
+                </div>
+                <span id="kpi-cota-pct" class="kpi-pill pos num">0% do saldo</span>
+              </div>
+              <div class="kpi-card gold">
+                <div>
+                  <div class="kpi-label">Fila Offline (IndexedDB)</div>
+                  <div id="kpi-fila-pendentes" class="kpi-value num">0 pendentes</div>
+                </div>
+                <span id="kpi-fila-nota" class="kpi-pill gold">Sincronizado</span>
+              </div>
+              <div class="kpi-card anchor">
+                <div>
+                  <div class="kpi-label">Volume na Sessão</div>
+                  <div id="kpi-volume-sessao" class="kpi-value mono">R$ 0,00</div>
+                </div>
+                <span id="kpi-pedidos-count" class="kpi-pill anchor num">0 pedidos</span>
+              </div>
+            </div>
+
+            <!-- Workspace 2 Colunas: Catálogo + Comanda -->
+            <div class="workspace-grid">
+              <section>
+                <div class="sec-head">
+                  <span class="sec-kicker">Catálogo &amp; Cotas Locais</span>
+                  <span id="pdv-catalogo-resumo" class="sec-hint">Carregando catálogo…</span>
+                </div>
+                <div id="pdv-catalogo" class="grid-products"></div>
+              </section>
+
+              <aside class="ticket">
+                <div class="ticket-head">
+                  <div class="ticket-head-left">
+                    <h2 class="ticket-title">Venda Atual</h2>
+                    <span id="pdv-comanda-badge" class="ticket-badge mono">Comanda #01</span>
+                  </div>
+                  <button id="btn-limpar-carrinho" type="button" class="ticket-clear">Limpar</button>
+                </div>
+
+                <div class="ticket-body">
+                  <div id="pdv-carrinho" class="cart-list"></div>
+
+                  <div class="receipt-sep"></div>
+
+                  <div class="total-row">
+                    <span id="pdv-total-label" class="total-lbl num">Total (0 itens)</span>
+                    <span id="pdv-total-carrinho" class="total-amt mono">R$ 0,00</span>
+                  </div>
+
+                  <div id="pdv-quota-impact" class="quota-impact num">
+                    <span>Selecione itens com cota local</span>
+                    <span>Abate imediato</span>
+                  </div>
+
+                  <button id="btn-confirmar-venda" type="button" class="btn btn-accent btn-full btn-lg" disabled>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                    <span id="btn-confirmar-venda-label">Confirmar Venda</span>
+                  </button>
+                </div>
+              </aside>
+            </div>
+
+            <!-- Fila de Sincronização Offline -->
+            <section class="table-card">
+              <div class="table-head">
+                <div>
+                  <div class="th-left">
+                    <h2 class="table-title">Fila de Sincronização Offline</h2>
+                    <span id="pill-fila-modo" class="pill-idb mono">IndexedDB</span>
+                  </div>
+                  <p class="table-sub">
+                    Cada venda gera um <span class="mono">pedido_id</span> UUIDv4 idempotente e registra o <span class="mono">X-Correlation-ID</span> ao sincronizar.
+                  </p>
+                </div>
+                <button id="btn-limpar-sincronizadas" type="button" class="btn btn-outline btn-sm">
+                  Limpar Sincronizadas
+                </button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Horário</th>
+                      <th>pedido_id (UUIDv4)</th>
+                      <th>Itens</th>
+                      <th>Total</th>
+                      <th>Status</th>
+                      <th>X-Correlation-ID</th>
+                      <th style="text-align:right;">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-fila-sync"></tbody>
+                </table>
+              </div>
+              <div id="fila-sync-footer" class="table-footer num">
+                <span>0 pedidos no IndexedDB</span>
+                <span class="mono">Idempotência UUIDv4 ativa</span>
+              </div>
+            </section>
           </div>
-          <button id="btn-audit-pdv-atualizar" type="button" class="btn btn-primary btn-sm">
-            🔄 Atualizar Auditoria
-          </button>
-        </div>
 
-        <div id="aviso-offline-audit-pdv" class="alert alert-warn hidden">
-          🟠 <strong>Modo Offline ativo:</strong> a consulta à trilha de auditoria requer conexão com o servidor. O PDV continua operando normalmente offline.
-        </div>
+          <!-- Aba 2 do PDV: Auditoria de Ações da Barraca -->
+          <div id="pdv-pane-auditoria" class="hidden">
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">Auditoria de Ações da Barraca</h1>
+                <p class="page-sub">
+                  Histórico imutável das ações da sua barraca (<code>GET /audit/acoes</code> — isolado por <code>barraca_id</code>).
+                </p>
+              </div>
+              <div class="toolbar">
+                <button id="btn-audit-pdv-atualizar" type="button" class="btn btn-anchor">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                  Atualizar Auditoria
+                </button>
+              </div>
+            </div>
 
-        <div class="audit-filters">
-          <input id="audit-pdv-filtro-email" class="input" type="text" placeholder="Filtrar por usuário / e-mail OAuth..." />
-          <select id="audit-pdv-filtro-acao" class="select">
-            <option value="">Todas as ações</option>
-            <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
-            <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
-            <option value="REFRESH_TOKEN">REFRESH_TOKEN</option>
-            <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
-            <option value="PEDIDO_CANCELADO">PEDIDO_CANCELADO</option>
-            <option value="SYNC_OFFLINE">SYNC_OFFLINE</option>
-            <option value="COTA_ALOCADA">COTA_ALOCADA</option>
-            <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
-            <option value="COTA_REVOGADA_ADMIN">COTA_REVOGADA_ADMIN</option>
-          </select>
-          <input id="audit-pdv-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
-          <button id="btn-audit-pdv-filtrar" type="button" class="btn btn-outline btn-sm">Filtrar</button>
-        </div>
+            <div id="aviso-offline-audit-pdv" class="offline-banner hidden">
+              <div class="ob-left">
+                <span class="ob-badge">Offline</span>
+                <span>A consulta à trilha de auditoria requer conexão com o servidor. O PDV continua operando normalmente offline.</span>
+              </div>
+            </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Data / Hora</th>
-                <th>Operador (OAuth / Local)</th>
-                <th>Ação</th>
-                <th>Barraca / Terminal</th>
-                <th>Recurso</th>
-                <th>Status</th>
-                <th>X-Correlation-ID</th>
-              </tr>
-            </thead>
-            <tbody id="tabela-audit-pdv"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================================================================== -->
-    <!-- TELA 3: Painel do Login Mestre (ADMIN)                                -->
-    <!-- ===================================================================== -->
-    <section id="tela-admin" class="hidden">
-      <div class="tabs">
-        <button id="tab-admin-barracas" type="button" class="tab-btn active">Gestão de Barracas</button>
-        <button id="tab-admin-escrow" type="button" class="tab-btn">Escrow Recovery (Cotas Presas)</button>
-        <button id="tab-admin-auditoria" type="button" class="tab-btn">📋 Auditoria de Ações</button>
-      </div>
-
-      <!-- Aba 1: Gestao de Barracas -->
-      <div id="admin-pane-barracas" class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Gestão de Barracas e Credenciais Compartilhadas</h2>
-            <p class="card-subtitle">Criar barracas, ativar/desativar acesso e redefinir senha (<code>/auth/admin/barracas</code>)</p>
+            <section class="table-card">
+              <div class="table-head">
+                <div class="audit-filters" style="width:100%; margin-bottom:0;">
+                  <input id="audit-pdv-filtro-email" class="input" type="text" placeholder="Filtrar por usuário / e-mail OAuth..." />
+                  <select id="audit-pdv-filtro-acao" class="select">
+                    <option value="">Todas as ações</option>
+                    <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
+                    <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
+                    <option value="REFRESH_TOKEN">REFRESH_TOKEN</option>
+                    <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
+                    <option value="PEDIDO_CANCELADO">PEDIDO_CANCELADO</option>
+                    <option value="SYNC_OFFLINE">SYNC_OFFLINE</option>
+                    <option value="COTA_ALOCADA">COTA_ALOCADA</option>
+                    <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
+                    <option value="COTA_REVOGADA_ADMIN">COTA_REVOGADA_ADMIN</option>
+                  </select>
+                  <input id="audit-pdv-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
+                  <button id="btn-audit-pdv-filtrar" type="button" class="btn btn-outline">Filtrar</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Data / Hora</th>
+                      <th>Operador (OAuth / Local)</th>
+                      <th>Ação</th>
+                      <th>Barraca / Terminal</th>
+                      <th>Recurso</th>
+                      <th>Status</th>
+                      <th>X-Correlation-ID</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-audit-pdv"></tbody>
+                </table>
+              </div>
+            </section>
           </div>
-          <button id="btn-admin-recarregar-barracas" type="button" class="btn btn-outline btn-sm">Atualizar Lista</button>
-        </div>
+        </section>
 
-        <form id="form-criar-barraca" class="row-inline" style="margin-bottom:16px;">
-          <input id="admin-nova-barraca-nome" class="input" type="text" placeholder="Nome (ex: Barraca 03 - Praia)" required style="flex:1.4; min-width:180px;" />
-          <input id="admin-nova-barraca-login" class="input" type="text" placeholder="Login (ex: barraca03)" required style="flex:1; min-width:130px;" />
-          <input id="admin-nova-barraca-senha" class="input" type="password" minlength="8" placeholder="Senha inicial (mín. 8 chars)" required style="flex:1; min-width:130px;" />
-          <button type="submit" class="btn btn-primary">+ Criar Barraca</button>
-        </form>
+        <!-- ================================================================= -->
+        <!-- TELA 3: Painel do Login Mestre (ADMIN)                            -->
+        <!-- ================================================================= -->
+        <section id="tela-admin" class="hidden">
+          <!-- Aba 1: Gestão de Barracas -->
+          <div id="admin-pane-barracas">
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">Gestão de Barracas e Credenciais</h1>
+                <p class="page-sub">
+                  Criar barracas, ativar/desativar acesso e redefinir senha compartilhada (<code>/auth/admin/barracas</code>).
+                </p>
+              </div>
+              <div class="toolbar">
+                <button id="btn-admin-recarregar-barracas" type="button" class="btn btn-outline">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                  Atualizar Lista
+                </button>
+              </div>
+            </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Barraca</th>
-                <th>Login</th>
-                <th>ID</th>
-                <th>Status</th>
-                <th>Ações</th>
-              </tr>
-            </thead>
-            <tbody id="tabela-admin-barracas"></tbody>
-          </table>
-        </div>
-      </div>
+            <section class="surface-card" style="margin-bottom:18px;">
+              <div class="sec-head" style="margin-bottom:12px;">
+                <span class="sec-kicker">Cadastrar Nova Barraca</span>
+                <span class="sec-hint">Credencial local compartilhada (mín. 8 caracteres)</span>
+              </div>
+              <form id="form-criar-barraca" class="row-inline">
+                <input id="admin-nova-barraca-nome" class="input" type="text" placeholder="Nome (ex: Barraca 03 - Praia)" required style="flex:1.4; min-width:190px;" />
+                <input id="admin-nova-barraca-login" class="input" type="text" placeholder="Login (ex: barraca03)" required style="flex:1; min-width:140px;" />
+                <input id="admin-nova-barraca-senha" class="input" type="password" minlength="8" placeholder="Senha inicial (mín. 8 chars)" required style="flex:1; min-width:150px;" />
+                <button type="submit" class="btn btn-accent">+ Criar Barraca</button>
+              </form>
+            </section>
 
-      <!-- Aba 2: Escrow Recovery -->
-      <div id="admin-pane-escrow" class="card hidden">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Recuperação de Cotas Presas (Escrow Recovery)</h2>
-            <p class="card-subtitle">
-              Devolve cotas de terminais quebrados ou sem bateria ao estoque disponível da barraca.
-            </p>
+            <section class="table-card">
+              <div class="table-head">
+                <div>
+                  <h2 class="table-title">Barracas Cadastradas</h2>
+                  <p class="table-sub">Controle operacional de acesso e redefinição de credenciais.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Barraca</th>
+                      <th>Login</th>
+                      <th>ID</th>
+                      <th>Status</th>
+                      <th>Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-admin-barracas"></tbody>
+                </table>
+              </div>
+            </section>
           </div>
-        </div>
 
-        <div class="row-inline" style="margin-bottom:14px;">
-          <select id="admin-select-barraca" class="select" style="max-width:340px;"></select>
-          <button id="btn-admin-buscar-cotas" type="button" class="btn btn-primary btn-sm">
-            Consultar Cotas Alocadas
-          </button>
-        </div>
+          <!-- Aba 2: Escrow Recovery -->
+          <div id="admin-pane-escrow" class="hidden">
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">Recuperação de Cotas Presas (Escrow Recovery)</h1>
+                <p class="page-sub">
+                  Devolve cotas de terminais quebrados ou sem bateria ao estoque disponível da barraca.
+                </p>
+              </div>
+            </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>terminal_id</th>
-                <th>Item</th>
-                <th>Qtd Alocada</th>
-                <th>Expira em</th>
-                <th>Ação</th>
-              </tr>
-            </thead>
-            <tbody id="tabela-admin-cotas"></tbody>
-          </table>
-        </div>
-      </div>
+            <section class="surface-card" style="margin-bottom:18px;">
+              <div class="row-inline">
+                <select id="admin-select-barraca" class="select" style="max-width:360px;"></select>
+                <button id="btn-admin-buscar-cotas" type="button" class="btn btn-anchor">
+                  Consultar Cotas Alocadas
+                </button>
+              </div>
+            </section>
 
-      <!-- Aba 3 do ADMIN: Auditoria Global de Acoes (Issue #64) -->
-      <div id="admin-pane-auditoria" class="card hidden">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">📋 Auditoria Global de Ações (ADMIN)</h2>
-            <p class="card-subtitle">
-              Visão consolidada de todas as barracas, logins OAuth 2.0, pedidos, syncs offline e revogações (<code>GET /audit/acoes</code>).
-            </p>
+            <section class="table-card">
+              <div class="table-head">
+                <div>
+                  <h2 class="table-title">Cotas Ativas por Terminal</h2>
+                  <p class="table-sub">Revogue itens individualmente ou libere todas as cotas de um terminal.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>terminal_id</th>
+                      <th>Item</th>
+                      <th>Qtd Alocada</th>
+                      <th>Expira em</th>
+                      <th>Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-admin-cotas"></tbody>
+                </table>
+              </div>
+            </section>
           </div>
-          <button id="btn-audit-admin-atualizar" type="button" class="btn btn-primary btn-sm">
-            🔄 Atualizar Auditoria
-          </button>
-        </div>
 
-        <div id="aviso-offline-audit-admin" class="alert alert-warn hidden">
-          🟠 <strong>Modo Offline ativo:</strong> conecte-se à internet para consultar a trilha global de auditoria.
-        </div>
+          <!-- Aba 3 do ADMIN: Auditoria Global de Ações -->
+          <div id="admin-pane-auditoria" class="hidden">
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">Auditoria Global de Ações (ADMIN)</h1>
+                <p class="page-sub">
+                  Visão consolidada de todas as barracas, logins OAuth 2.0, pedidos, syncs offline e revogações (<code>GET /audit/acoes</code>).
+                </p>
+              </div>
+              <div class="toolbar">
+                <button id="btn-audit-admin-atualizar" type="button" class="btn btn-anchor">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                  Atualizar Auditoria
+                </button>
+              </div>
+            </div>
 
-        <div class="audit-filters">
-          <input id="audit-admin-filtro-email" class="input" type="text" placeholder="Filtrar por usuário / e-mail OAuth..." />
-          <select id="audit-admin-filtro-acao" class="select">
-            <option value="">Todas as ações</option>
-            <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
-            <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
-            <option value="LOGIN_FALHA">LOGIN_FALHA</option>
-            <option value="REFRESH_TOKEN">REFRESH_TOKEN</option>
-            <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
-            <option value="PEDIDO_CANCELADO">PEDIDO_CANCELADO</option>
-            <option value="SYNC_OFFLINE">SYNC_OFFLINE</option>
-            <option value="COTA_ALOCADA">COTA_ALOCADA</option>
-            <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
-            <option value="COTA_REVOGADA_ADMIN">COTA_REVOGADA_ADMIN</option>
-            <option value="BARRACA_CRIADA">BARRACA_CRIADA</option>
-            <option value="BARRACA_STATUS_ALTERADO">BARRACA_STATUS_ALTERADO</option>
-            <option value="BARRACA_SENHA_RESETADA">BARRACA_SENHA_RESETADA</option>
-          </select>
-          <input id="audit-admin-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
-          <button id="btn-audit-admin-filtrar" type="button" class="btn btn-outline btn-sm">Filtrar</button>
-        </div>
+            <div id="aviso-offline-audit-admin" class="offline-banner hidden">
+              <div class="ob-left">
+                <span class="ob-badge">Offline</span>
+                <span>Conecte-se à internet para consultar a trilha global de auditoria.</span>
+              </div>
+            </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Data / Hora</th>
-                <th>Operador (OAuth / Local)</th>
-                <th>Ação</th>
-                <th>Barraca / Terminal</th>
-                <th>Recurso</th>
-                <th>Status</th>
-                <th>X-Correlation-ID</th>
-              </tr>
-            </thead>
-            <tbody id="tabela-audit-admin"></tbody>
-          </table>
-        </div>
+            <section class="table-card">
+              <div class="table-head">
+                <div class="audit-filters" style="width:100%; margin-bottom:0;">
+                  <input id="audit-admin-filtro-email" class="input" type="text" placeholder="Filtrar por usuário / e-mail OAuth..." />
+                  <select id="audit-admin-filtro-acao" class="select">
+                    <option value="">Todas as ações</option>
+                    <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
+                    <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
+                    <option value="LOGIN_FALHA">LOGIN_FALHA</option>
+                    <option value="REFRESH_TOKEN">REFRESH_TOKEN</option>
+                    <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
+                    <option value="PEDIDO_CANCELADO">PEDIDO_CANCELADO</option>
+                    <option value="SYNC_OFFLINE">SYNC_OFFLINE</option>
+                    <option value="COTA_ALOCADA">COTA_ALOCADA</option>
+                    <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
+                    <option value="COTA_REVOGADA_ADMIN">COTA_REVOGADA_ADMIN</option>
+                    <option value="BARRACA_CRIADA">BARRACA_CRIADA</option>
+                    <option value="BARRACA_STATUS_ALTERADO">BARRACA_STATUS_ALTERADO</option>
+                    <option value="BARRACA_SENHA_RESETADA">BARRACA_SENHA_RESETADA</option>
+                  </select>
+                  <input id="audit-admin-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
+                  <button id="btn-audit-admin-filtrar" type="button" class="btn btn-outline">Filtrar</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Data / Hora</th>
+                      <th>Operador (OAuth / Local)</th>
+                      <th>Ação</th>
+                      <th>Barraca / Terminal</th>
+                      <th>Recurso</th>
+                      <th>Status</th>
+                      <th>X-Correlation-ID</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-audit-admin"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </section>
       </div>
-    </section>
-  </main>
+    </main>
+  </div>
 
   <!-- Modal para Puxar Cota para este Aparelho -->
   <div id="modal-cota" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div class="card-header">
+      <div class="modal-header">
         <div>
-          <h3 class="card-title">📥 Puxar Cota para este Aparelho</h3>
-          <p class="card-subtitle">Reserva estoque da barraca exclusivamente para este <code>terminal_id</code></p>
+          <h3 class="modal-title">Puxar Cota para este Aparelho</h3>
+          <p class="modal-subtitle">Reserva estoque da barraca exclusivamente para este <code>terminal_id</code></p>
         </div>
-        <button id="btn-fechar-modal-cota" type="button" class="btn btn-outline btn-sm">✕</button>
+        <button id="btn-fechar-modal-cota" type="button" class="btn-icon-close" aria-label="Fechar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
-      <div id="modal-cota-lista"></div>
-      <div class="row-inline" style="justify-content:flex-end; margin-top:14px;">
+      <div id="modal-cota-lista" class="modal-body"></div>
+      <div class="modal-footer">
         <button id="btn-cancelar-modal-cota" type="button" class="btn btn-outline btn-sm">Cancelar</button>
-        <button id="btn-confirmar-alocar-cota" type="button" class="btn btn-primary">Confirmar Alocação</button>
+        <button id="btn-confirmar-alocar-cota" type="button" class="btn btn-anchor">Confirmar Alocação</button>
       </div>
     </div>
   </div>
@@ -419,19 +761,24 @@
   <!-- Modal para Devolver Cota Seletiva para a Barraca -->
   <div id="modal-devolver-cota" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div class="card-header">
+      <div class="modal-header">
         <div>
-          <h3 class="card-title">↩️ Devolver Cota para a Barraca</h3>
-          <p class="card-subtitle">Escolha quantas unidades devolver de cada item alocado neste aparelho</p>
+          <h3 class="modal-title">Devolver Cota para a Barraca</h3>
+          <p class="modal-subtitle">Escolha quantas unidades devolver de cada item alocado neste aparelho</p>
         </div>
-        <button id="btn-fechar-modal-devolver-cota" type="button" class="btn btn-outline btn-sm">✕</button>
+        <button id="btn-fechar-modal-devolver-cota" type="button" class="btn-icon-close" aria-label="Fechar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
-      <div id="modal-devolver-cota-lista"></div>
-      <div class="row-inline" style="justify-content:space-between; margin-top:14px;">
-        <button id="btn-devolver-tudo-cota" type="button" class="btn btn-danger btn-sm">Devolver Tudo</button>
+      <div id="modal-devolver-cota-lista" class="modal-body"></div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btn-devolver-tudo-cota" type="button" class="btn btn-danger-soft btn-sm">Devolver Tudo</button>
         <div class="row-inline">
           <button id="btn-cancelar-modal-devolver-cota" type="button" class="btn btn-outline btn-sm">Cancelar</button>
-          <button id="btn-confirmar-devolver-cota" type="button" class="btn btn-primary">Confirmar Devolução</button>
+          <button id="btn-confirmar-devolver-cota" type="button" class="btn btn-anchor">Confirmar Devolução</button>
         </div>
       </div>
     </div>
