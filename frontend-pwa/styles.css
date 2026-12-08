@@ -675,6 +675,11 @@ body.is-offline .btn-offline-glass {
   height: 0;
 }
 
+.toggle-switch input:focus-visible + .toggle-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .toggle-track {
   width: 36px;
   height: 20px;
@@ -1470,7 +1475,8 @@ body.is-offline .prod-price {
   color: var(--gold-light);
 }
 
-.prod-price.muted {
+.prod-price.muted,
+body.is-offline .prod-price.muted {
   color: var(--ink-secondary);
 }
 
@@ -2154,6 +2160,19 @@ body.is-offline .badge-oauth {
 
 .toast.error {
   border-left: 4px solid #F87171;
+}
+
+.toast.info {
+  border-left: 4px solid #38BDF8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ===================================================================== */

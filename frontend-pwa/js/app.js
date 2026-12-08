@@ -43,6 +43,7 @@ const state = {
   auditoriaAdmin: [],
   sincronizando: false,
   syncReexecutar: false,
+  pendentesDispositivo: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -113,7 +114,21 @@ function atualizarKpisPdv() {
   if (elPed) elPed.textContent = `${state.filaVendas.length} ${state.filaVendas.length === 1 ? "pedido" : "pedidos"}`;
 }
 
-function atualizarBarraStatus() {
+async function atualizarPendentesLogin() {
+  try {
+    const pendentes = await listarVendasPendentes();
+    state.pendentesDispositivo = pendentes.length;
+  } catch {
+    state.pendentesDispositivo = 0;
+  }
+  const loginFila = $("login-badge-fila-sync");
+  if (loginFila && !state.auth) {
+    const n = state.pendentesDispositivo;
+    loginFila.textContent = `Fila: ${n} ${n === 1 ? "pendente" : "pendentes"}`;
+  }
+}
+
+function atualizarBarraStatus({ reRenderPdv = false } = {}) {
   const offline = isOffline();
   document.body.classList.toggle("is-offline", offline);
   const metaTheme = $("meta-theme-color");
@@ -154,8 +169,9 @@ function atualizarBarraStatus() {
   const textoFila = `${pendentes} ${pendentes === 1 ? "venda na fila" : "vendas na fila"}`;
   const badgeFila = $("badge-fila-sync");
   if (badgeFila) badgeFila.textContent = textoFila;
+  const pendentesLogin = state.auth ? pendentes : state.pendentesDispositivo;
   const loginFila = $("login-badge-fila-sync");
-  if (loginFila) loginFila.textContent = `Fila: ${pendentes} ${pendentes === 1 ? "pendente" : "pendentes"}`;
+  if (loginFila) loginFila.textContent = `Fila: ${pendentesLogin} ${pendentesLogin === 1 ? "pendente" : "pendentes"}`;
 
   const curto = state.terminalId ? state.terminalId.slice(0, 8) : "--------";
   const elTidCurto = $("badge-terminal-curto");
@@ -187,23 +203,32 @@ function atualizarBarraStatus() {
     elEnvBack.className = offline ? "env-v warn" : "env-v";
   }
   if (elEnvSync) {
-    const ultimaSync = state.filaVendas.find(
-      (v) => v.status === "SINCRONIZADO" || v.status === "SINCRONIZADO_ANTERIORMENTE"
-    );
-    elEnvSync.textContent = ultimaSync
-      ? new Date(ultimaSync.criado_em_offline).toLocaleTimeString("pt-BR")
-      : "—";
+    let melhorTs = 0;
+    for (const v of state.filaVendas) {
+      if (v.status === "SINCRONIZADO" || v.status === "SINCRONIZADO_ANTERIORMENTE") {
+        const raw = v.sincronizado_em || v.criado_em_offline;
+        const ts = raw ? Date.parse(raw) : 0;
+        if (Number.isFinite(ts) && ts > melhorTs) melhorTs = ts;
+      }
+    }
+    elEnvSync.textContent = melhorTs > 0 ? new Date(melhorTs).toLocaleTimeString("pt-BR") : "—";
   }
   if (elEnvEscrow) {
     elEnvEscrow.textContent = offline ? `Ativo (${totalCota} un)` : "Íntegro";
     elEnvEscrow.className = offline ? "env-v warn" : "env-v ok";
   }
 
+  document.querySelectorAll(".btn-retry-sync").forEach((btn) => {
+    btn.disabled = offline || state.sincronizando;
+  });
+
   if (state.auth?.role === "BARRACA") {
     atualizarKpisPdv();
-    renderizarCatalogo();
-    renderizarCarrinho();
-    renderizarFilaSync();
+    if (reRenderPdv) {
+      renderizarCatalogo();
+      renderizarCarrinho();
+      renderizarFilaSync();
+    }
   }
 }
 
@@ -235,10 +260,8 @@ function renderizarTelas() {
   telaAdmin.classList.add("hidden");
   navPdv.classList.add("hidden");
   navAdmin.classList.add("hidden");
-  document.body.classList.remove("view-login", "view-pdv", "view-admin");
 
   if (!state.auth) {
-    document.body.classList.add("view-login");
     telaLogin.classList.remove("hidden");
     badgeUser.classList.add("hidden");
     btnSair.classList.add("hidden");
@@ -274,17 +297,22 @@ function renderizarTelas() {
     }
   }
 
-  if (state.auth.role === "ADMIN") {
-    document.body.classList.add("view-admin");
+  const isAdmin = state.auth.role === "ADMIN";
+  const sbEnv = document.querySelector(".sb-env-wrap");
+  const badgeFila = $("badge-fila-sync");
+  if (sbEnv) sbEnv.classList.toggle("hidden", isAdmin);
+  if (badgeFila) badgeFila.classList.toggle("hidden", isAdmin);
+
+  if (isAdmin) {
     navAdmin.classList.remove("hidden");
     telaAdmin.classList.remove("hidden");
+    atualizarBarraStatus();
   } else {
-    document.body.classList.add("view-pdv");
     navPdv.classList.remove("hidden");
     telaPdv.classList.remove("hidden");
     $("pdv-titulo-barraca").textContent = `PDV — ${state.auth.nome_barraca || "Barraca"}`;
+    atualizarBarraStatus({ reRenderPdv: true });
   }
-  atualizarBarraStatus();
 }
 
 function iconeProdutoSvg(nome) {
@@ -512,7 +540,7 @@ function renderizarFilaSync() {
       let acaoCell = `<span class="td-done">Concluído</span>`;
       if (v.status === "ERRO") {
         acaoCell = `
-          <button type="button" class="btn-retry-sync" ${offline ? "disabled" : ""}>
+          <button type="button" class="btn-retry-sync" ${offline || state.sincronizando ? "disabled" : ""}>
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="23 4 23 10 17 10"></polyline>
               <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
@@ -775,6 +803,7 @@ async function encerrarSessaoLocal({ motivo = null } = {}) {
   if (tbPdv) tbPdv.innerHTML = "";
   if (tbAdmin) tbAdmin.innerHTML = "";
   configurarClienteApi({ token: null, refreshToken: null });
+  await atualizarPendentesLogin();
   renderizarTelas();
   if (motivo) {
     toast(motivo, "warning");
@@ -1019,7 +1048,7 @@ async function alternarModoOffline() {
   state.modoOfflineForcado = !state.modoOfflineForcado;
   await setSessaoValor("modo_offline_forcado", state.modoOfflineForcado);
   configurarClienteApi({ modoOfflineForcado: state.modoOfflineForcado });
-  atualizarBarraStatus();
+  atualizarBarraStatus({ reRenderPdv: true });
   if (!isOffline() && state.auth?.role === "BARRACA") {
     sincronizarFilaAgora({ silencioso: true });
   }
@@ -1051,7 +1080,7 @@ function bindEventos() {
   if (loginToggleOffline) loginToggleOffline.addEventListener("click", alternarModoOffline);
 
   window.addEventListener("online", () => {
-    atualizarBarraStatus();
+    atualizarBarraStatus({ reRenderPdv: true });
     toast("Conexão restaurada! Verificando fila de sincronização...", "info");
     if (state.auth?.role === "BARRACA" && !state.modoOfflineForcado) {
       sincronizarFilaAgora({ silencioso: true });
@@ -1059,7 +1088,7 @@ function bindEventos() {
   });
 
   window.addEventListener("offline", () => {
-    atualizarBarraStatus();
+    atualizarBarraStatus({ reRenderPdv: true });
     toast("Sem internet — operando em Modo Offline com cota local.", "warning");
   });
 
@@ -1644,6 +1673,9 @@ async function inicializar() {
   state.auth = await getSessaoValor("auth", null);
   state.catalogo = await listarCatalogoCotas();
   state.filaVendas = state.auth?.barraca_id ? await listarFilaVendas(state.auth.barraca_id) : [];
+  if (!state.auth) {
+    await atualizarPendentesLogin();
+  }
 
   $("input-api-url").value = await getApiBaseUrl();
   $("chk-modo-demo").checked = state.modoDemoLocal;
