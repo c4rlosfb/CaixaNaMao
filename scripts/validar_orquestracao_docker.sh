@@ -116,11 +116,13 @@ for obrigatorio in (
     "servico-pedidos",
     "servico-estoque",
     "servico-autenticacao",
-    "frontend-pwa",
     "servico-notificacoes",
 ):
     if obrigatorio not in services:
         erros.append(f"serviço obrigatório ausente: {obrigatorio}")
+
+if "frontend-pwa" not in services and "edge-tls" not in services:
+    erros.append("nenhum provedor de PWA ativo (frontend-pwa ou edge-tls)")
 
 publicadas = []
 for servico, definicao in services.items():
@@ -182,6 +184,8 @@ COMBOS=(
     "homolog|docker-compose.yml|docker-compose.homolog.yml"
     "tls|docker-compose.yml|docker-compose.tls.yml"
     "homolog+tls|docker-compose.yml|docker-compose.homolog.yml|docker-compose.tls.yml"
+    "tls+replicas|docker-compose.yml|docker-compose.tls.yml|docker-compose.replicas.yml"
+    "homolog+tls+replicas|docker-compose.yml|docker-compose.homolog.yml|docker-compose.tls.yml|docker-compose.replicas.yml"
     "demo|docker-compose.yml|docker-compose.demo.yml"
     "homolog+demo|docker-compose.yml|docker-compose.homolog.yml|docker-compose.demo.yml"
 )
