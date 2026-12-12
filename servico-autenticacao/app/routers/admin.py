@@ -1,4 +1,4 @@
-"""Rotas do Login Mestre (`ADMIN`): gestão de barracas e credenciais."""
+"""Rotas do Login Mestre (`ADMIN`): lojas, barracas e credenciais."""
 
 from __future__ import annotations
 
@@ -6,20 +6,25 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auditoria import registrar_auditoria
 from app.deps import get_admin, get_sessao
-from app.models.entities import Barraca, RefreshToken, Usuario
+from app.models.entities import Barraca, Loja, Usuario
 from app.schemas import (
     BarracaCreate,
     BarracaResponse,
     BarracaStatusUpdate,
+    LojaCreate,
+    LojaResponse,
+    LojaUpdate,
     MensagemResponse,
     ResetSenhaRequest,
 )
 from app.security import hash_senha
+from app.tenancy import LOJA_PADRAO_ID
+from app.tokens import credencial_da_barraca, resposta_barraca, revogar_refresh_tokens
 
 router = APIRouter(
     prefix="/auth/admin",
@@ -29,27 +34,6 @@ router = APIRouter(
 
 SessaoDep = Annotated[AsyncSession, Depends(get_sessao)]
 AdminDep = Annotated[Usuario, Depends(get_admin)]
-
-
-def _resposta(barraca: Barraca, usuario: Usuario | None) -> BarracaResponse:
-    return BarracaResponse(
-        id=barraca.id,
-        nome=barraca.nome,
-        ativa=barraca.ativa,
-        criado_em=barraca.criado_em,
-        login=usuario.login if usuario else None,
-        usuario_id=usuario.id if usuario else None,
-        usuario_ativo=usuario.ativo if usuario else None,
-    )
-
-
-async def _revogar_refresh_tokens(sessao: AsyncSession, usuario_id: uuid.UUID) -> None:
-    """Revoga todos os refresh tokens válidos de um usuário (bloqueio/reset)."""
-    await sessao.execute(
-        update(RefreshToken)
-        .where(RefreshToken.usuario_id == usuario_id, RefreshToken.revogado.is_(False))
-        .values(revogado=True)
-    )
 
 
 async def _barraca_ou_404(sessao: AsyncSession, barraca_id: uuid.UUID) -> Barraca:
@@ -62,18 +46,154 @@ async def _barraca_ou_404(sessao: AsyncSession, barraca_id: uuid.UUID) -> Barrac
     return barraca
 
 
-async def _credencial_da_barraca(sessao: AsyncSession, barraca_id: uuid.UUID) -> Usuario:
-    usuario = (
-        await sessao.execute(
-            select(Usuario).where(Usuario.barraca_id == barraca_id, Usuario.role == "BARRACA")
-        )
-    ).scalars().first()
-    if usuario is None:
+async def _loja_ou_404(sessao: AsyncSession, loja_id: uuid.UUID) -> Loja:
+    loja = await sessao.get(Loja, loja_id)
+    if loja is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Barraca sem credencial de acesso",
+            detail="Loja não encontrada",
         )
-    return usuario
+    return loja
+
+
+def _resposta_loja(loja: Loja, total_barracas: int = 0) -> LojaResponse:
+    return LojaResponse(
+        id=loja.id,
+        nome=loja.nome,
+        slug=loja.slug,
+        ativa=loja.ativa,
+        criado_em=loja.criado_em,
+        total_barracas=total_barracas,
+    )
+
+
+async def _loja_de_destino(sessao: AsyncSession, loja_id: uuid.UUID | None) -> Loja:
+    """Loja da nova barraca: a informada pelo ADMIN ou a loja padrão (v1)."""
+    alvo = loja_id if loja_id is not None else LOJA_PADRAO_ID
+    loja = await sessao.get(Loja, alvo)
+    if loja is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Loja não encontrada",
+        )
+    return loja
+
+
+# ---------------------------------------------------------------------------
+# Lojas (hierarquia v2 — issue #90)
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/lojas",
+    response_model=LojaResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Cria uma loja",
+)
+async def criar_loja(
+    dados: LojaCreate,
+    sessao: SessaoDep,
+    admin: AdminDep,
+    request: Request,
+) -> LojaResponse:
+    """Cria a loja (somente ADMIN); o slug é único e serve de identificador estável."""
+    existente = (
+        await sessao.execute(select(Loja).where(Loja.slug == dados.slug))
+    ).scalar_one_or_none()
+    if existente is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Slug já utilizado por outra loja",
+        )
+
+    loja = Loja(nome=dados.nome, slug=dados.slug, ativa=dados.ativa)
+    sessao.add(loja)
+    await sessao.flush()
+
+    await registrar_auditoria(
+        sessao,
+        acao="LOJA_CRIADA",
+        usuario=admin,
+        loja_id=loja.id,
+        recurso_tipo="loja",
+        recurso_id=str(loja.id),
+        detalhes={"nome": loja.nome, "slug": loja.slug},
+        request=request,
+    )
+    return _resposta_loja(loja)
+
+
+@router.get("/lojas", response_model=list[LojaResponse], summary="Lista lojas")
+async def listar_lojas(sessao: SessaoDep) -> list[LojaResponse]:
+    """Lista todas as lojas com a contagem de barracas de cada uma."""
+    contagens = dict(
+        (await sessao.execute(select(Barraca.loja_id, func.count()).group_by(Barraca.loja_id))).all()
+    )
+    lojas = (await sessao.execute(select(Loja).order_by(Loja.criado_em))).scalars().all()
+    return [_resposta_loja(loja, int(contagens.get(loja.id, 0))) for loja in lojas]
+
+
+@router.patch(
+    "/lojas/{loja_id}",
+    response_model=LojaResponse,
+    summary="Atualiza nome/ativação da loja",
+)
+async def atualizar_loja(
+    loja_id: uuid.UUID,
+    dados: LojaUpdate,
+    sessao: SessaoDep,
+    admin: AdminDep,
+    request: Request,
+) -> LojaResponse:
+    """Atualiza a loja; desativada, bloqueia login e tokens dos seus usuários."""
+    if dados.nome is None and dados.ativa is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Informe ao menos um campo para atualizar (nome ou ativa)",
+        )
+
+    loja = await _loja_ou_404(sessao, loja_id)
+    if dados.nome is not None:
+        loja.nome = dados.nome
+    if dados.ativa is not None:
+        loja.ativa = dados.ativa
+    await sessao.flush()
+
+    if dados.ativa is False:
+        # Mesmo efeito do bloqueio de barraca: derruba as sessões dos operadores
+        # LOJA da loja desativada (o access token também é barrado por request).
+        operadores = (
+            await sessao.execute(
+                select(Usuario.id).where(
+                    Usuario.loja_id == loja.id, Usuario.role == "LOJA"
+                )
+            )
+        ).scalars().all()
+        for operador_id in operadores:
+            await revogar_refresh_tokens(sessao, operador_id)
+        await sessao.flush()
+
+    await registrar_auditoria(
+        sessao,
+        acao="LOJA_ATUALIZADA",
+        usuario=admin,
+        loja_id=loja.id,
+        recurso_tipo="loja",
+        recurso_id=str(loja.id),
+        detalhes={"nome": loja.nome, "ativa": loja.ativa},
+        request=request,
+    )
+    total = (
+        await sessao.execute(
+            select(func.count()).select_from(Barraca).where(Barraca.loja_id == loja.id)
+        )
+    ).scalar_one()
+    return _resposta_loja(loja, int(total))
+
+
+# ---------------------------------------------------------------------------
+# Barracas
+# ---------------------------------------------------------------------------
 
 
 @router.post(
@@ -88,7 +208,11 @@ async def criar_barraca(
     admin: AdminDep,
     request: Request,
 ) -> BarracaResponse:
-    """Cria o tenant e o login compartilhado da barraca (somente ADMIN)."""
+    """Cria o tenant e o login compartilhado da barraca (somente ADMIN).
+
+    Sem `loja_id`, a barraca entra na loja padrão — o contrato v1 continua
+    válido. Com `loja_id`, o ADMIN pode povoar qualquer loja.
+    """
     existente = (
         await sessao.execute(select(Usuario).where(Usuario.login == dados.login))
     ).scalar_one_or_none()
@@ -98,7 +222,9 @@ async def criar_barraca(
             detail="Login já utilizado por outra credencial",
         )
 
-    barraca = Barraca(nome=dados.nome, ativa=True)
+    loja = await _loja_de_destino(sessao, dados.loja_id)
+
+    barraca = Barraca(nome=dados.nome, ativa=True, loja_id=loja.id)
     sessao.add(barraca)
     await sessao.flush()
 
@@ -108,6 +234,7 @@ async def criar_barraca(
         senha_hash=hash_senha(dados.senha),
         role="BARRACA",
         barraca_id=barraca.id,
+        oauth_provider="local",
         ativo=True,
     )
     sessao.add(usuario)
@@ -118,13 +245,14 @@ async def criar_barraca(
         acao="BARRACA_CRIADA",
         usuario=admin,
         barraca_id=barraca.id,
+        loja_id=loja.id,
         recurso_tipo="barraca",
         recurso_id=str(barraca.id),
-        detalhes={"nome": barraca.nome, "login": usuario.login},
+        detalhes={"nome": barraca.nome, "login": usuario.login, "loja_id": str(loja.id)},
         request=request,
     )
 
-    return _resposta(barraca, usuario)
+    return resposta_barraca(barraca, usuario)
 
 
 @router.get("/barracas", response_model=list[BarracaResponse], summary="Lista barracas")
@@ -147,7 +275,7 @@ async def listar_barracas(sessao: SessaoDep) -> list[BarracaResponse]:
         if atual is None or (
             atual.usuario_ativo is False and usuario is not None and usuario.ativo
         ):
-            por_barraca[barraca.id] = _resposta(barraca, usuario)
+            por_barraca[barraca.id] = resposta_barraca(barraca, usuario)
 
     return list(por_barraca.values())
 
@@ -166,11 +294,11 @@ async def alterar_status(
 ) -> BarracaResponse:
     """Ativa ou desativa o acesso; ao desativar, revoga os refresh tokens."""
     barraca = await _barraca_ou_404(sessao, barraca_id)
-    usuario = await _credencial_da_barraca(sessao, barraca_id)
+    usuario = await credencial_da_barraca(sessao, barraca_id)
 
     barraca.ativa = dados.ativa
     if not dados.ativa:
-        await _revogar_refresh_tokens(sessao, usuario.id)
+        await revogar_refresh_tokens(sessao, usuario.id)
 
     await sessao.flush()
     await registrar_auditoria(
@@ -178,12 +306,13 @@ async def alterar_status(
         acao="BARRACA_STATUS_ALTERADO",
         usuario=admin,
         barraca_id=barraca.id,
+        loja_id=barraca.loja_id,
         recurso_tipo="barraca",
         recurso_id=str(barraca.id),
         detalhes={"ativa": dados.ativa, "login": usuario.login},
         request=request,
     )
-    return _resposta(barraca, usuario)
+    return resposta_barraca(barraca, usuario)
 
 
 @router.post(
@@ -200,16 +329,17 @@ async def resetar_senha(
 ) -> MensagemResponse:
     """Troca o hash da credencial e revoga os refresh tokens existentes."""
     barraca = await _barraca_ou_404(sessao, barraca_id)
-    usuario = await _credencial_da_barraca(sessao, barraca_id)
+    usuario = await credencial_da_barraca(sessao, barraca_id)
 
     usuario.senha_hash = hash_senha(dados.senha_nova)
-    await _revogar_refresh_tokens(sessao, usuario.id)
+    await revogar_refresh_tokens(sessao, usuario.id)
     await sessao.flush()
     await registrar_auditoria(
         sessao,
         acao="BARRACA_SENHA_RESETADA",
         usuario=admin,
         barraca_id=barraca.id,
+        loja_id=barraca.loja_id,
         recurso_tipo="barraca",
         recurso_id=str(barraca.id),
         detalhes={"login": usuario.login},

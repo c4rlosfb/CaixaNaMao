@@ -19,8 +19,9 @@ from pathlib import Path
 from httpx import AsyncClient
 
 from app.config import settings
-from app.models.entities import Barraca, Usuario
+from app.models.entities import Barraca, Loja, Usuario
 from app.security import criar_access_token, hash_senha
+from app.tenancy import LOJA_PADRAO_ID, LOJA_PADRAO_NOME, LOJA_PADRAO_SLUG
 
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 
@@ -59,7 +60,18 @@ async def test_integracao_real_audit_client_pedidos_para_auth_audit_events(
     req_id = str(uuid.uuid4())
 
     async with session_factory() as sessao:
-        barraca = Barraca(id=barraca_id, nome="Barraca Integracao 63", ativa=True)
+        loja = Loja(
+            id=LOJA_PADRAO_ID,
+            nome=LOJA_PADRAO_NOME,
+            slug=LOJA_PADRAO_SLUG,
+            ativa=True,
+        )
+        barraca = Barraca(
+            id=barraca_id,
+            nome="Barraca Integracao 63",
+            ativa=True,
+            loja_id=LOJA_PADRAO_ID,
+        )
         usuario = Usuario(
             id=usuario_id,
             nome="Operador Integracao",
@@ -72,7 +84,7 @@ async def test_integracao_real_audit_client_pedidos_para_auth_audit_events(
             email="integracao@google.com",
             ativo=True,
         )
-        sessao.add_all([barraca, usuario])
+        sessao.add_all([loja, barraca, usuario])
         await sessao.commit()
         jwt_tok, _ = criar_access_token(usuario, auth_method="oauth2")
 

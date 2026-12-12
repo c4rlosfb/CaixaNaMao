@@ -61,6 +61,7 @@ def criar_access_token(usuario: Usuario, *, auth_method: str = "password") -> tu
         "sub": str(usuario.id),
         "role": usuario.role,
         "barraca_id": str(usuario.barraca_id) if usuario.barraca_id else None,
+        "loja_id": str(usuario.loja_id) if usuario.loja_id else None,
         "email": usuario.email,
         "nome": usuario.nome,
         "oauth_provider": provider,

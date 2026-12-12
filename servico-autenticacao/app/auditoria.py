@@ -49,6 +49,7 @@ async def registrar_auditoria(
     oauth_provider: str | None = None,
     role: str | None = None,
     barraca_id: uuid.UUID | None = None,
+    loja_id: uuid.UUID | None = None,
     terminal_id: uuid.UUID | None = None,
     recurso_tipo: str | None = None,
     recurso_id: str | None = None,
@@ -65,6 +66,7 @@ async def registrar_auditoria(
         oauth_provider = oauth_provider or usuario.oauth_provider or "local"
         role = role or usuario.role
         barraca_id = barraca_id if barraca_id is not None else usuario.barraca_id
+        loja_id = loja_id if loja_id is not None else usuario.loja_id
 
     evento = AuditLog(
         usuario_id=usuario.id if usuario is not None else None,
@@ -73,6 +75,7 @@ async def registrar_auditoria(
         oauth_provider=oauth_provider[:20] if oauth_provider else None,
         role=role[:10] if role else None,
         barraca_id=barraca_id,
+        loja_id=loja_id,
         terminal_id=terminal_id or _terminal_do_request(request),
         servico_origem=servico_origem[:30],
         acao=acao[:60],
