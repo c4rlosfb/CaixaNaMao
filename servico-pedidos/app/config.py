@@ -42,7 +42,8 @@ class Settings(BaseSettings):
     sqs_comandos_worker_habilitado: bool = True
     sqs_comandos_wait_time_seconds: int = 10
     sqs_comandos_max_messages: int = 10
-    sqs_comandos_visibility_timeout: int = 30
+    # 120s evita reentrega prematura e envio indevido à DLQ em lotes de até 10 mensagens.
+    sqs_comandos_visibility_timeout: int = 120
     sqs_auto_create_queues: bool = True
     sse_timeout_segundos: float = 30.0
     sse_poll_interval_segundos: float = 0.25

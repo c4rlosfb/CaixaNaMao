@@ -21,10 +21,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-import boto3
 import httpx
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 
 from app.auth.jwt import TokenPayload
 from app.config import settings
@@ -160,6 +157,9 @@ class AuditClient:
         if self._injected_sqs is not None:
             return self._injected_sqs
         if self._owned_sqs is None:
+            import boto3
+            from botocore.config import Config
+
             kwargs: dict[str, Any] = {
                 "region_name": self._region_name,
                 "config": Config(
@@ -188,6 +188,8 @@ class AuditClient:
     def _obter_sqs_queue_url(self, sqs: Any) -> str:
         if self._sqs_queue_url is not None:
             return self._sqs_queue_url
+        from botocore.exceptions import ClientError
+
         try:
             resp = sqs.get_queue_url(QueueName=self._sqs_queue_name)
             self._sqs_queue_url = str(resp["QueueUrl"])
@@ -395,6 +397,14 @@ class AuditClient:
 
             if usar_sqs:
                 try:
+                    from botocore.exceptions import BotoCoreError, ClientError
+
+                    sqs_errors: tuple[type[BaseException], ...] = (BotoCoreError, ClientError)
+                except ImportError:
+                    # Permite executar com `sqs_client` injetado mesmo em ambientes sem boto3.
+                    sqs_errors = ()
+
+                try:
                     await asyncio.to_thread(self._publicar_sqs_sync, payload)
                     logger.info(
                         "Evento de auditoria publicado no SQS (%s): acao=%s recurso=%s:%s",
@@ -404,7 +414,7 @@ class AuditClient:
                         recurso_id or "-",
                     )
                     return True
-                except (BotoCoreError, ClientError, OSError, RuntimeError) as exc:
+                except (OSError, RuntimeError, *sqs_errors) as exc:
                     self._sqs_queue_url = None
                     logger.warning(
                         "Falha ao publicar auditoria no SQS %s (acao=%s recurso=%s:%s): %s",
