@@ -24,7 +24,12 @@ from app.schemas import (
 )
 from app.security import hash_senha
 from app.tenancy import LOJA_PADRAO_ID
-from app.tokens import credencial_da_barraca, resposta_barraca, revogar_refresh_tokens
+from app.tokens import (
+    credencial_da_barraca,
+    resposta_barraca,
+    revogar_refresh_tokens,
+    revogar_refresh_tokens_da_loja,
+)
 
 router = APIRouter(
     prefix="/auth/admin",
@@ -160,18 +165,11 @@ async def atualizar_loja(
     await sessao.flush()
 
     if dados.ativa is False:
-        # Mesmo efeito do bloqueio de barraca: derruba as sessões dos operadores
-        # LOJA da loja desativada (o access token também é barrado por request).
-        operadores = (
-            await sessao.execute(
-                select(Usuario.id).where(
-                    Usuario.loja_id == loja.id, Usuario.role == "LOJA"
-                )
-            )
-        ).scalars().all()
-        for operador_id in operadores:
-            await revogar_refresh_tokens(sessao, operador_id)
-        await sessao.flush()
+        # Mesmo efeito do bloqueio de barraca: derruba as sessões de TODOS os
+        # operadores da loja (LOJA e BARRACA das barracas dela) em um único
+        # UPDATE em lote. Sem isso, refresh tokens de barraca emitidos antes do
+        # bloqueio voltariam a valer se a loja fosse reativada.
+        await revogar_refresh_tokens_da_loja(sessao, loja.id)
 
     await registrar_auditoria(
         sessao,

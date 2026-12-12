@@ -6,7 +6,7 @@ import uuid
 from datetime import timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -60,6 +60,35 @@ async def revogar_refresh_tokens(sessao: AsyncSession, usuario_id: uuid.UUID) ->
         .where(RefreshToken.usuario_id == usuario_id, RefreshToken.revogado.is_(False))
         .values(revogado=True)
     )
+
+
+async def revogar_refresh_tokens_da_loja(sessao: AsyncSession, loja_id: uuid.UUID) -> int:
+    """Revoga em lote os refresh tokens de todos os operadores de uma loja.
+
+    Cobre tanto credenciais `LOJA` (vinculadas por `usuarios.loja_id`) quanto
+    credenciais `BARRACA` das barracas da loja. É um único UPDATE — evita o
+    custo de N operações ao desativar uma loja com muitas barracas e impede que
+    um refresh token emitido antes do bloqueio volte a valer se a loja for
+    reativada.
+    """
+    usuarios_da_loja = select(Usuario.id).where(
+        or_(
+            Usuario.loja_id == loja_id,
+            Usuario.barraca_id.in_(
+                select(Barraca.id).where(Barraca.loja_id == loja_id)
+            ),
+        )
+    )
+    resultado = await sessao.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.usuario_id.in_(usuarios_da_loja),
+            RefreshToken.revogado.is_(False),
+        )
+        .values(revogado=True)
+    )
+    await sessao.flush()
+    return int(resultado.rowcount or 0)
 
 
 async def credencial_da_barraca(sessao: AsyncSession, barraca_id: uuid.UUID) -> Usuario:

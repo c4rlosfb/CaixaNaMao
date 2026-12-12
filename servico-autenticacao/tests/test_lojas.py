@@ -459,6 +459,27 @@ async def test_barraca_de_loja_inativa_nao_autentica(
     )
     assert perfil.status_code == 403
 
+    # Refresh token da BARRACA também é revogado no bloqueio em lote...
+    refresh_bloqueado = await client.post(
+        "/auth/refresh", json={"refresh_token": login_y1["refresh_token"]}
+    )
+    assert refresh_bloqueado.status_code == 401
+
+    # ...e continua inválido depois de a loja ser reativada (não "ressuscita").
+    reativada = await client.patch(
+        f"/auth/admin/lojas/{loja['id']}", headers=admin, json={"ativa": True}
+    )
+    assert reativada.status_code == 200
+    refresh_revogado = await client.post(
+        "/auth/refresh", json={"refresh_token": login_y1["refresh_token"]}
+    )
+    assert refresh_revogado.status_code == 401
+
+    novo_login = await client.post(
+        "/auth/login", json={"login": "barracay1", "senha": "senha-y1-123"}
+    )
+    assert novo_login.status_code == 200
+
 
 async def test_barracas_sem_loja_nao_existem_no_modelo(
     session_factory, dados: dict
