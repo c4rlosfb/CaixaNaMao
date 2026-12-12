@@ -95,6 +95,11 @@ jobs:
           node --check frontend-pwa/sw.js
           node -e "JSON.parse(require('fs').readFileSync('frontend-pwa/manifest.json', 'utf8'))"
 
+      - name: Testes unitários do PWA (mock_backend / LOJA / async)
+        run: |
+          set -euo pipefail
+          node --test frontend-pwa/tests/*.test.mjs
+
   infra:
     name: Infra (Shell Scripts & Docker Compose)
     runs-on: ubuntu-latest

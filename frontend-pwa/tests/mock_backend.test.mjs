@@ -1,0 +1,168 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+// Polyfill mínimo de localStorage para executar mock_backend.js no Node.js
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+  clear: () => store.clear(),
+};
+
+const { mockRequest } = await import("../js/mock_backend.js");
+
+test.beforeEach(() => {
+  store.clear();
+});
+
+async function loginDemo(login, senha) {
+  const resp = await mockRequest({
+    method: "POST",
+    path: "/auth/login",
+    body: { login, senha },
+  });
+  assert.equal(resp.status, 200);
+  return resp.data;
+}
+
+test("Perfil LOJA: lista, cria, alterna status de barracas e consulta auditoria da própria loja", async () => {
+  const authLoja = await loginDemo("loja", "loja123");
+  assert.equal(authLoja.role, "LOJA");
+  assert.ok(authLoja.loja_id);
+
+  const listInicial = await mockRequest({
+    method: "GET",
+    path: "/auth/loja/barracas",
+    token: authLoja.access_token,
+  });
+  assert.equal(listInicial.status, 200);
+  assert.equal(listInicial.data.length, 2);
+
+  const criada = await mockRequest({
+    method: "POST",
+    path: "/auth/loja/barracas",
+    token: authLoja.access_token,
+    body: { nome: "Barraca 03 - Teste", login: "barraca03", senha: "senha1234" },
+  });
+  assert.equal(criada.status, 201);
+  assert.equal(criada.data.ativa, true);
+
+  const inativada = await mockRequest({
+    method: "PATCH",
+    path: `/auth/loja/barracas/${criada.data.id}`,
+    token: authLoja.access_token,
+    body: { ativa: false },
+  });
+  assert.equal(inativada.status, 200);
+  assert.equal(inativada.data.ativa, false);
+
+  const audit = await mockRequest({
+    method: "GET",
+    path: "/audit/acoes",
+    token: authLoja.access_token,
+  });
+  assert.equal(audit.status, 200);
+  const acoes = audit.data.itens.map((ev) => ev.acao);
+  assert.ok(acoes.includes("BARRACA_CRIADA"));
+  assert.ok(acoes.includes("BARRACA_ATUALIZADA"));
+
+  // RBAC: operador BARRACA não pode acessar /auth/loja/barracas
+  const authBarraca = await loginDemo("barraca01", "123456");
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: "/auth/loja/barracas",
+        token: authBarraca.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+});
+
+test("Modo Fila Async (202 Accepted) consome saldo central sem exigir cota Escrow e preserva cotas", async () => {
+  const auth = await loginDemo("barraca01", "123456");
+  const token = auth.access_token;
+  const terminalId = "terminal-teste-async";
+
+  // Catálogo inicial: Coxinha (20 disp, 0 reservada), Agua mineral (10 disp, 0 reservada)
+  const prodsAntes = await mockRequest({ method: "GET", path: "/produtos", token });
+  const coxinha = prodsAntes.data.find((p) => p.nome === "Coxinha");
+  const agua = prodsAntes.data.find((p) => p.nome === "Agua mineral");
+  assert.equal(coxinha.quantidade_disponivel, 20);
+  assert.equal(agua.quantidade_disponivel, 10);
+
+  // 1) Venda assíncrona SEM nenhuma cota alocada deve funcionar direto sobre o saldo central
+  const asyncResp = await mockRequest({
+    method: "POST",
+    path: "/pedidos/async",
+    token,
+    body: {
+      itens: [{ item_id: coxinha.id, quantidade: 2, preco_unitario: "5.50" }],
+    },
+  });
+  assert.equal(asyncResp.status, 202);
+  assert.equal(asyncResp.data.status, "ENFILEIRADO");
+  assert.ok(asyncResp.data.pedido_id);
+
+  // Consulta de status do pedido (fallback/SSE) retorna CONFIRMADO
+  const statusResp = await mockRequest({
+    method: "GET",
+    path: `/pedidos/${asyncResp.data.pedido_id}`,
+    token,
+  });
+  assert.equal(statusResp.status, 200);
+  assert.equal(statusResp.data.status, "CONFIRMADO");
+  assert.equal(statusResp.data.total, "11.00");
+
+  // Saldo central de Coxinha caiu de 20 para 18, sem mexer em cotas/reservas
+  const prodsDepoisAsync = await mockRequest({ method: "GET", path: "/produtos", token });
+  const coxinhaDepois = prodsDepoisAsync.data.find((p) => p.id === coxinha.id);
+  assert.equal(coxinhaDepois.quantidade_disponivel, 18);
+  assert.equal(coxinhaDepois.quantidade_reservada, 0);
+
+  // 2) Cenário de borda: alocar 100% da Agua mineral (10 un) zera o saldo central -> 409 no /pedidos/async
+  const alocResp = await mockRequest({
+    method: "POST",
+    path: "/estoque/cotas/alocar",
+    token,
+    body: {
+      terminal_id: terminalId,
+      itens: [{ item_id: agua.id, quantidade: 10 }],
+    },
+  });
+  assert.equal(alocResp.status, 200);
+
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/pedidos/async",
+        token,
+        body: {
+          itens: [{ item_id: agua.id, quantidade: 1, preco_unitario: "3.00" }],
+        },
+      }),
+    (err) => err && err.status === 409
+  );
+
+  // 3) Venda Escrow offline usando a cota de Agua mineral continua funcionando normalmente
+  const syncResp = await mockRequest({
+    method: "POST",
+    path: "/pedidos/sincronizar-offline",
+    token,
+    body: {
+      terminal_id: terminalId,
+      vendas: [
+        {
+          pedido_id: "99999999-9999-4999-8999-999999999999",
+          itens: [{ item_id: agua.id, quantidade: 3, preco_unitario: 3.0 }],
+        },
+      ],
+    },
+  });
+  assert.equal(syncResp.status, 200);
+  assert.equal(syncResp.data.resultados[0].status, "SINCRONIZADO");
+  const cotaAgua = syncResp.data.cotas.find((c) => c.item_id === agua.id);
+  assert.equal(cotaAgua.quantidade_alocada, 7);
+});

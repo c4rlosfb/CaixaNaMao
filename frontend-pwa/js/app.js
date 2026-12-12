@@ -178,8 +178,8 @@ function atualizarBarraStatus({ reRenderPdv = false } = {}) {
     asyncHint.textContent = offline
       ? "Offline ativo: vendas usam Escrow local no IndexedDB"
       : state.modoFilaAsync
-        ? "Ativo: POST /pedidos/async (202) + confirmação SSE"
-        : "Online: POST /pedidos/async (202) + SSE em tempo real";
+        ? "Ativo: POST /pedidos/async (202) · usa Saldo Central + SSE"
+        : "Online: POST /pedidos/async (202) sobre Saldo Central + SSE";
   }
 
   const pendentes = state.filaVendas.filter((v) => v.status === "PENDENTE_SYNC" || v.status === "ERRO").length;
@@ -369,10 +369,46 @@ function iconeProdutoSvg(nome) {
   };
 }
 
+function isModoFilaAsyncAtivo() {
+  return Boolean(state.modoFilaAsync && !isOffline());
+}
+
+function reconciliarCarrinhoComModoAtual() {
+  if (!state.carrinho.size) return;
+  const asyncAtivo = isModoFilaAsyncAtivo();
+  let ajustados = 0;
+
+  for (const [itemId, entry] of Array.from(state.carrinho.entries())) {
+    const item = state.catalogo.find((i) => i.item_id === itemId);
+    const limite = item
+      ? asyncAtivo
+        ? Number(item.saldo_geral_conhecido ?? 0)
+        : Number(item.cota_local_disponivel || 0)
+      : 0;
+    if (limite <= 0) {
+      state.carrinho.delete(itemId);
+      ajustados += 1;
+    } else if (entry.quantidade > limite) {
+      entry.quantidade = limite;
+      ajustados += 1;
+    }
+  }
+
+  if (ajustados > 0) {
+    toast(
+      asyncAtivo
+        ? "Comanda ajustada ao saldo central disponível para o modo fila SQS."
+        : "Comanda ajustada à cota local Escrow disponível.",
+      "info"
+    );
+  }
+}
+
 function renderizarCatalogo() {
   const container = $("pdv-catalogo");
   const resumoEl = $("pdv-catalogo-resumo");
   const offline = isOffline();
+  const asyncAtivo = isModoFilaAsyncAtivo();
 
   if (!state.catalogo.length) {
     if (resumoEl) resumoEl.textContent = "0 produtos cadastrados";
@@ -381,25 +417,52 @@ function renderizarCatalogo() {
   }
 
   const totalLocal = state.catalogo.reduce((acc, i) => acc + Number(i.cota_local_disponivel || 0), 0);
+  const totalCentral = state.catalogo.reduce((acc, i) => acc + Number(i.saldo_geral_conhecido ?? 0), 0);
   if (resumoEl) {
     resumoEl.textContent = offline
       ? `Operação local ativa · ${totalLocal} un em cota`
-      : `${state.catalogo.length} produtos cadastrados · toque para lançar`;
+      : asyncAtivo
+        ? `Modo Fila SQS ativo · ${totalCentral} un no saldo central`
+        : `${state.catalogo.length} produtos cadastrados · toque para lançar`;
   }
 
   container.innerHTML = state.catalogo
     .map((item) => {
       const noCarrinho = state.carrinho.get(item.item_id)?.quantidade || 0;
-      const cotaRestante = Math.max(0, Number(item.cota_local_disponivel || 0) - noCarrinho);
-      const saldoCentral = Number(item.saldo_geral_conhecido ?? 0);
+      const cotaBase = Number(item.cota_local_disponivel || 0);
+      const saldoCentralBase = Number(item.saldo_geral_conhecido ?? 0);
+      const cotaRestante = asyncAtivo ? cotaBase : Math.max(0, cotaBase - noCarrinho);
+      const saldoCentral = asyncAtivo ? Math.max(0, saldoCentralBase - noCarrinho) : saldoCentralBase;
+      const disponivelNoModo = asyncAtivo ? saldoCentral : cotaRestante;
       const totalRef = cotaRestante + saldoCentral;
-      const pctBar = totalRef > 0 ? Math.min(100, Math.round((cotaRestante / totalRef) * 100)) : 0;
-      const classeZero = cotaRestante <= 0 ? "sem-cota" : "";
-      const classeValor = cotaRestante > 0 ? "ok" : "zero";
+      const pctBar = totalRef > 0 ? Math.min(100, Math.round((disponivelNoModo / totalRef) * 100)) : 0;
+      const classeZero = disponivelNoModo <= 0 ? "sem-cota" : "";
+      const classeValorCota = cotaRestante > 0 ? "ok" : "zero";
+      const classeValorCentral = asyncAtivo ? (saldoCentral > 0 ? "ok" : "zero") : "central";
       const icone = iconeProdutoSvg(item.nome);
 
       let acaoHtml = "";
-      if (cotaRestante > 0) {
+      if (asyncAtivo) {
+        if (saldoCentral > 0) {
+          acaoHtml = `
+            <button type="button" class="btn-card-add btn-add-item" data-item-id="${esc(item.item_id)}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              Adicionar (Fila SQS)
+            </button>`;
+        } else {
+          acaoHtml = `
+            <button type="button" class="btn-off-locked" disabled>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+              ${cotaRestante > 0 ? "Sem saldo central (use cota Escrow)" : "Sem saldo central disponível"}
+            </button>`;
+        }
+      } else if (cotaRestante > 0) {
         acaoHtml = `
           <button type="button" class="btn-card-add btn-add-item" data-item-id="${esc(item.item_id)}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -439,17 +502,17 @@ function renderizarCatalogo() {
                 <p class="prod-desc">${esc(item.descricao || "Produto da barraca")}</p>
               </div>
             </div>
-            <span class="prod-price ${cotaRestante <= 0 ? "muted" : ""} mono">${moeda(item.preco)}</span>
+            <span class="prod-price ${disponivelNoModo <= 0 ? "muted" : ""} mono">${moeda(item.preco)}</span>
           </div>
           <div class="quota-box">
             <div class="quota-cols">
               <div>
                 <span class="q-lbl">Cota Local</span>
-                <span class="q-val ${classeValor} num">${cotaRestante} un</span>
+                <span class="q-val ${classeValorCota} num">${cotaRestante} un</span>
               </div>
               <div>
                 <span class="q-lbl">Saldo Central</span>
-                <span class="q-val central num">${saldoCentral} un</span>
+                <span class="q-val ${classeValorCentral} num">${saldoCentral} un</span>
               </div>
             </div>
             <div class="q-track"><div class="q-fill" style="width:${pctBar}%;"></div></div>
@@ -470,10 +533,23 @@ function renderizarCarrinho() {
   const btnConfirmar = $("btn-confirmar-venda");
   const btnConfirmarLbl = $("btn-confirmar-venda-label");
   const offline = isOffline();
+  const asyncAtivo = isModoFilaAsyncAtivo();
 
   const numComanda = String(state.filaVendas.length + 1).padStart(2, "0");
-  if (comandaBadge) comandaBadge.textContent = offline ? `Offline · #${numComanda}` : `Comanda #${numComanda}`;
-  if (btnConfirmarLbl) btnConfirmarLbl.textContent = offline ? "Confirmar Venda Offline" : "Confirmar Venda";
+  if (comandaBadge) {
+    comandaBadge.textContent = offline
+      ? `Offline · #${numComanda}`
+      : asyncAtivo
+        ? `Fila SQS · #${numComanda}`
+        : `Comanda #${numComanda}`;
+  }
+  if (btnConfirmarLbl) {
+    btnConfirmarLbl.textContent = offline
+      ? "Confirmar Venda Offline"
+      : asyncAtivo
+        ? "Enfileirar Venda (202 Async)"
+        : "Confirmar Venda";
+  }
 
   const itens = Array.from(state.carrinho.values());
   if (!itens.length) {
@@ -490,7 +566,13 @@ function renderizarCarrinho() {
     totalEl.textContent = moeda(0);
     if (totalLbl) totalLbl.textContent = "Total (0 itens)";
     if (quotaImpact) {
-      quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : "Abate da cota local"}</span><span>0 un</span>`;
+      quotaImpact.innerHTML = `<span>${
+        offline
+          ? "Salva localmente no IndexedDB"
+          : asyncAtivo
+            ? "Envia para fila SQS (abate saldo central)"
+            : "Abate da cota local"
+      }</span><span>0 un</span>`;
     }
     btnConfirmar.disabled = true;
     return;
@@ -525,9 +607,15 @@ function renderizarCarrinho() {
   totalEl.textContent = moeda(total);
   if (totalLbl) totalLbl.textContent = `Total (${totalUnidades} ${totalUnidades === 1 ? "item" : "itens"})`;
   if (quotaImpact) {
-    const totalCotaDisp = state.catalogo.reduce((acc, i) => acc + Number(i.cota_local_disponivel || 0), 0);
-    const restante = Math.max(0, totalCotaDisp - totalUnidades);
-    quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : `Abate ${totalUnidades} un da cota local`}</span><span>Restarão ${restante} un</span>`;
+    if (asyncAtivo) {
+      const totalCentralDisp = state.catalogo.reduce((acc, i) => acc + Number(i.saldo_geral_conhecido ?? 0), 0);
+      const restanteCentral = Math.max(0, totalCentralDisp - totalUnidades);
+      quotaImpact.innerHTML = `<span>Abate ${totalUnidades} un do saldo central (SQS)</span><span>Restarão ${restanteCentral} un</span>`;
+    } else {
+      const totalCotaDisp = state.catalogo.reduce((acc, i) => acc + Number(i.cota_local_disponivel || 0), 0);
+      const restante = Math.max(0, totalCotaDisp - totalUnidades);
+      quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : `Abate ${totalUnidades} un da cota local`}</span><span>Restarão ${restante} un</span>`;
+    }
   }
   btnConfirmar.disabled = false;
 }
@@ -673,6 +761,12 @@ function atualizarPainelPedidoAsync({ status, pedidoId, correlationId, origem = 
 }
 
 async function confirmarVendaAssincrona(itens) {
+  const itensSnapshot = itens.map((i) => ({
+    item_id: i.item_id,
+    nome: i.nome,
+    preco: Number(i.preco_unitario),
+    quantidade: Number(i.quantidade),
+  }));
   const itensPayload = itens.map((i) => ({
     item_id: i.item_id,
     quantidade: i.quantidade,
@@ -724,7 +818,19 @@ async function confirmarVendaAssincrona(itens) {
           toast(`Pedido ${String(pedidoId).slice(0, 8)} CONFIRMADO via ${String(ev.origem || "SSE").toUpperCase()}!`, "success");
           await sincronizarCatalogoECotasOnline().catch(() => {});
         } else {
-          toast(`Pedido ${String(pedidoId).slice(0, 8)} terminou com status ${st}${ev.erro ? `: ${ev.erro}` : ""}`, "error");
+          if (state.carrinho.size === 0) {
+            for (const snap of itensSnapshot) {
+              state.carrinho.set(snap.item_id, { ...snap });
+            }
+            reconciliarCarrinhoComModoAtual();
+            renderizarCatalogo();
+            renderizarCarrinho();
+          }
+          await sincronizarCatalogoECotasOnline().catch(() => {});
+          toast(
+            `Pedido ${String(pedidoId).slice(0, 8)} terminou com status ${st}${ev.erro ? `: ${ev.erro}` : ""}. Comanda restaurada para revisão.`,
+            "error"
+          );
         }
       },
       onErro: (msg) => {
@@ -1193,6 +1299,7 @@ async function alternarModoOffline() {
   state.modoOfflineForcado = !state.modoOfflineForcado;
   await setSessaoValor("modo_offline_forcado", state.modoOfflineForcado);
   configurarClienteApi({ modoOfflineForcado: state.modoOfflineForcado });
+  reconciliarCarrinhoComModoAtual();
   atualizarBarraStatus({ reRenderPdv: true });
   if (!isOffline() && state.auth?.role === "BARRACA") {
     sincronizarFilaAgora({ silencioso: true });
@@ -1205,7 +1312,12 @@ function adicionarUnidadeCarrinho(itemId) {
 
   const atual = state.carrinho.get(itemId);
   const qtdAtual = atual ? atual.quantidade : 0;
-  if (qtdAtual >= Number(item.cota_local_disponivel || 0)) {
+  if (isModoFilaAsyncAtivo()) {
+    if (qtdAtual >= Number(item.saldo_geral_conhecido ?? 0)) {
+      toast("Limite do saldo central disponível atingido para este item.", "warning");
+      return;
+    }
+  } else if (qtdAtual >= Number(item.cota_local_disponivel || 0)) {
     toast("Limite da cota local atingido para este item.", "warning");
     return;
   }
@@ -1233,6 +1345,7 @@ function bindEventos() {
   });
 
   window.addEventListener("offline", () => {
+    reconciliarCarrinhoComModoAtual();
     atualizarBarraStatus({ reRenderPdv: true });
     toast("Sem internet — operando em Modo Offline com cota local.", "warning");
   });
@@ -1579,10 +1692,11 @@ function bindEventos() {
     chkAsync.addEventListener("change", async (e) => {
       state.modoFilaAsync = Boolean(e.target.checked);
       await setSessaoValor("modo_fila_async", state.modoFilaAsync);
-      atualizarBarraStatus();
+      reconciliarCarrinhoComModoAtual();
+      atualizarBarraStatus({ reRenderPdv: true });
       toast(
         state.modoFilaAsync
-          ? "Modo Fila Assíncrona (202 Accepted + SSE) ativado para vendas online."
+          ? "Modo Fila Assíncrona (202 Accepted + SSE) ativado — vendas debitam o saldo central."
           : "Modo padrão (Escrow / Sync automático) restaurado.",
         "info"
       );
