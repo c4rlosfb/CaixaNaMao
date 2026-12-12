@@ -1,0 +1,226 @@
+# =============================================================================
+# Overlay de RÉPLICAS + Tuning AWS EC2 t3.micro (Sprint 6 — Issue #93)
+#
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml \
+#                  -f docker-compose.replicas.yml up -d --build
+#
+# Em homologação na EC2 t3.micro (1 GB RAM + 2 GB Swap):
+#   docker compose -f docker-compose.yml -f docker-compose.homolog.yml \
+#                  -f docker-compose.tls.yml -f docker-compose.replicas.yml up -d --build
+#
+# Objetivos:
+#   1. Subir réplicas parametrizáveis (default: 2) dos 4 microsserviços sem
+#      colisão de portas no host (`ports: !override []`); todo tráfego externo
+#      passa exclusivamente pela borda `edge-tls` (:8080 -> :8443).
+#   2. Isolar migrations e seed em jobs one-shot (`*-migrate`, `restart: "no"`)
+#      antes das réplicas subirem (`RUN_MIGRATIONS=false`, `RUN_SEED_AUTH=false`),
+#      eliminando race conditions de schema no startup concorrente.
+#   3. Aplicar tuning estrito de RAM (`mem_limit: 160m`, `memswap_limit: 320m`,
+#      `--workers 1`, pools reduzidos e `shared_buffers=48MB`) para caber em
+#      uma AWS EC2 `t3.micro` (1 GB RAM + 2 GB Swap), usando AWS SQS real
+#      (LocalStack fica sob profile `localstack` = 0 MB de RAM na EC2).
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # Jobs one-shot de Migration / Seed (executam antes das réplicas)
+  # ---------------------------------------------------------------------------
+  pedidos-migrate:
+    build:
+      context: .
+      dockerfile: servico-pedidos/Dockerfile
+    restart: "no"
+    mem_limit: 160m
+    memswap_limit: 320m
+    command: ["sh", "-c", "set -e; alembic upgrade head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://pedidos_user:${PEDIDOS_DB_PASSWORD:-pedidos_pass}@postgres:5432/pedidos_db
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  estoque-migrate:
+    build:
+      context: .
+      dockerfile: servico-estoque/Dockerfile
+    restart: "no"
+    mem_limit: 160m
+    memswap_limit: 320m
+    command: ["sh", "-c", "set -e; alembic upgrade head"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://estoque_user:${ESTOQUE_DB_PASSWORD:-estoque_pass}@postgres:5432/estoque_db
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  auth-migrate:
+    build:
+      context: ./servico-autenticacao
+      dockerfile: Dockerfile
+    restart: "no"
+    mem_limit: 160m
+    memswap_limit: 320m
+    command: ["sh", "-c", "set -e; alembic upgrade head; python -m app.seed"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://auth_user:${AUTH_DB_PASSWORD:-auth_pass}@postgres:5432/autenticacao_db
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
+      SEED_ADMIN_LOGIN: ${SEED_ADMIN_LOGIN:-admin}
+      SEED_ADMIN_SENHA: ${SEED_ADMIN_SENHA:-admin-demo-123}
+      SEED_BARRACA_SENHA: ${SEED_BARRACA_SENHA:-barraca-demo-123}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Microsserviços replicados (sem bind de porta fixa no host)
+  # ---------------------------------------------------------------------------
+  servico-pedidos:
+    restart: unless-stopped
+    mem_limit: 160m
+    memswap_limit: 320m
+    deploy:
+      replicas: ${REPLICAS_PEDIDOS:-2}
+    ports: !override []
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --workers
+      - "1"
+    environment:
+      RUN_MIGRATIONS: "false"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
+      DB_READ_POOL_SIZE: ${DB_READ_POOL_SIZE:-1}
+      DATABASE_READ_URL: postgresql+asyncpg://pedidos_user:${PEDIDOS_DB_PASSWORD:-pedidos_pass}@postgres-replica:5432/pedidos_db
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      postgres-replica:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      pedidos-migrate:
+        condition: service_completed_successfully
+      servico-estoque:
+        condition: service_healthy
+
+  servico-estoque:
+    restart: unless-stopped
+    mem_limit: 160m
+    memswap_limit: 320m
+    deploy:
+      replicas: ${REPLICAS_ESTOQUE:-2}
+    ports: !override []
+    environment:
+      RUN_MIGRATIONS: "false"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      estoque-migrate:
+        condition: service_completed_successfully
+
+  servico-autenticacao:
+    restart: unless-stopped
+    mem_limit: 160m
+    memswap_limit: 320m
+    deploy:
+      replicas: ${REPLICAS_AUTH:-2}
+    ports: !override []
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --workers
+      - "1"
+    environment:
+      RUN_MIGRATIONS: "false"
+      RUN_SEED_AUTH: "false"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
+      DB_READ_POOL_SIZE: ${DB_READ_POOL_SIZE:-1}
+      DATABASE_READ_URL: postgresql+asyncpg://auth_user:${AUTH_DB_PASSWORD:-auth_pass}@postgres-replica:5432/autenticacao_db
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      postgres-replica:
+        condition: service_healthy
+      auth-migrate:
+        condition: service_completed_successfully
+
+  servico-notificacoes:
+    restart: unless-stopped
+    mem_limit: 160m
+    memswap_limit: 320m
+    deploy:
+      replicas: ${REPLICAS_NOTIF:-2}
+    ports: !override []
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8003"
+      - --workers
+      - "1"
+    depends_on: !override
+      redis:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # Tuning PostgreSQL (primário + réplica) e isolamento do LocalStack na t3.micro
+  # ---------------------------------------------------------------------------
+  postgres:
+    mem_limit: 224m
+    memswap_limit: 448m
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - wal_keep_size=512MB
+      - -c
+      - max_slot_wal_keep_size=2GB
+      - -c
+      - hot_standby=on
+      - -c
+      - shared_buffers=48MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=50
+
+  postgres-replica:
+    mem_limit: 224m
+    memswap_limit: 448m
+    command:
+      - postgres
+      - -c
+      - listen_addresses=*
+      - -c
+      - shared_buffers=48MB
+      - -c
+      - max_connections=50
+
+  # Garante que LocalStack não sobe na EC2 t3.micro (0 MB RAM; usa AWS SQS real).
+  localstack:
+    profiles: ["localstack"]

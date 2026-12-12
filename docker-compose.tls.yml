@@ -81,11 +81,11 @@ services:
       # Origens HTTPS do PWA (preflight CORS). Ajuste via .env se o host mudar.
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://localhost:8443,https://caixanamao.duckdns.org}
 
-  # O edge-tls publica a porta 8080; o container estático do PWA não pode
-  # publicar a mesma porta na stack local. Ele continua disponível apenas em
-  # loopback (diagnóstico), enquanto o PWA de produção/demonstração é servido
-  # pelo próprio edge em 8443.
+  # O edge-tls já monta `./frontend-pwa` diretamente e serve o PWA em :8443.
+  # Mover `frontend-pwa` para o profile `standalone-pwa` evita subir um segundo
+  # container nginx redundante na EC2 t3.micro (~15–32 MB RAM economizados — Issue #93).
   frontend-pwa:
+    profiles: ["standalone-pwa"]
     ports: !override
       - "127.0.0.1:8081:80"
 
