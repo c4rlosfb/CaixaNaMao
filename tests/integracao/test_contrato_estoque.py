@@ -35,6 +35,8 @@ RPC_ESPERADAS = {
     "ConfirmarConsumoCota": ("ConfirmarConsumoCotaRequest", "ConfirmarConsumoCotaResponse"),
     "DevolverOuRevogarCota": ("DevolverCotaRequest", "DevolverCotaResponse"),
     "ListarCotasBarraca": ("ListarCotasRequest", "ListarCotasResponse"),
+    # Reestoque unificado via gRPC — issue #91
+    "Reestocar": ("ReestocarRequest", "ReestocarResponse"),
 }
 
 CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
@@ -127,6 +129,17 @@ CAMPOS_ESPERADOS: dict[str, dict[str, tuple[int, str]]] = {
     },
     "ListarCotasResponse": {
         "cotas": (1, "TYPE_MESSAGE"),
+    },
+    # Reestoque unificado via gRPC — issue #91
+    "ReestocarRequest": {
+        "request_uuid": (1, "TYPE_STRING"),
+        "barraca_id": (2, "TYPE_STRING"),
+    },
+    "ReestocarResponse": {
+        "sucesso": (1, "TYPE_BOOL"),
+        "status": (2, "TYPE_STRING"),
+        "mensagem": (3, "TYPE_STRING"),
+        "itens_restaurados": (4, "TYPE_INT32"),
     },
 }
 
@@ -263,5 +276,6 @@ def test_status_documentados_no_comentario_do_contrato() -> None:
         "COTA_NAO_ENCONTRADA",
         "DEVOLUCAO_VOLUNTARIA",
         "REVOGACAO_ADMIN",
+        "DESABILITADO",
     ):
         assert status in texto, f"status {status} não está documentado no contrato"

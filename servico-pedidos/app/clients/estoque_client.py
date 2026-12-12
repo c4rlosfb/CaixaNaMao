@@ -128,6 +128,22 @@ class ListarCotasResult:
     mensagem: str = ""
 
 
+class StatusReestoque(str, Enum):
+    CONFIRMADO = "CONFIRMADO"
+    ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
+    DESABILITADO = "DESABILITADO"
+    INDISPONIVEL = "INDISPONIVEL"
+    ERRO = "ERRO"
+
+
+@dataclass
+class ReestocarResult:
+    sucesso: bool
+    status: StatusReestoque
+    mensagem: str
+    itens_restaurados: int = 0
+
+
 def _parse_cotas_proto(cotas_proto) -> list[CotaTerminalResult]:
     return [
         CotaTerminalResult(
@@ -566,6 +582,64 @@ class EstoqueClient:
             return ListarCotasResult(
                 sucesso=False,
                 indisponivel=exc.code() in FALHAS_DE_TRANSPORTE,
+                mensagem=exc.details() or str(exc),
+            )
+        finally:
+            if not contabilizado:
+                self._breaker.liberar_sonda()
+
+    async def reestocar(
+        self,
+        request_uuid: uuid.UUID | None = None,
+        barraca_id: uuid.UUID | None = None,
+    ) -> ReestocarResult:
+        """Aciona o reestoque de demonstração no servico-estoque via gRPC (issue #91)."""
+        if not self._available or self._stub is None:
+            return ReestocarResult(
+                sucesso=False,
+                status=StatusReestoque.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (stubs não gerados)",
+            )
+        if not self._breaker.permite_chamada():
+            return ReestocarResult(
+                sucesso=False,
+                status=StatusReestoque.INDISPONIVEL,
+                mensagem="Serviço de estoque indisponível (circuito aberto)",
+            )
+        contabilizado = False
+        try:
+            from app.clients import estoque_pb2  # type: ignore[import]
+
+            request = estoque_pb2.ReestocarRequest(
+                request_uuid=str(request_uuid or uuid.uuid4()),
+                barraca_id=str(barraca_id) if barraca_id is not None else "",
+            )
+            metadata = obter_metadados_grpc()
+            response = await self._stub.Reestocar(request, timeout=5.0, metadata=metadata)
+            self._breaker.registrar_sucesso()
+            contabilizado = True
+            try:
+                status_res = StatusReestoque(response.status)
+            except ValueError:
+                status_res = StatusReestoque.ERRO
+            return ReestocarResult(
+                sucesso=bool(response.sucesso),
+                status=status_res,
+                mensagem=str(response.mensagem),
+                itens_restaurados=int(response.itens_restaurados),
+            )
+        except grpc.aio.AioRpcError as exc:
+            self._contabilizar(exc)
+            contabilizado = True
+            logger.error("gRPC Reestocar falhou: %s", exc)
+            status_erro = (
+                StatusReestoque.INDISPONIVEL
+                if exc.code() in FALHAS_DE_TRANSPORTE
+                else StatusReestoque.ERRO
+            )
+            return ReestocarResult(
+                sucesso=False,
+                status=status_erro,
                 mensagem=exc.details() or str(exc),
             )
         finally:

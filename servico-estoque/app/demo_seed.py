@@ -87,16 +87,32 @@ ITENS_SEED_DEMO: tuple[ItemSeedDemo, ...] = (
 )
 
 
-async def executar_reestoque_demo(session: AsyncSession) -> None:
+def listar_itens_seed_demo(barraca_id: uuid.UUID | None = None) -> tuple[ItemSeedDemo, ...]:
+    """Retorna os itens do seed de demonstração (filtrados por barraca quando informado)."""
+    if barraca_id is None:
+        return ITENS_SEED_DEMO
+    return tuple(dados for dados in ITENS_SEED_DEMO if dados["barraca_id"] == barraca_id)
+
+
+async def executar_reestoque_demo(
+    session: AsyncSession,
+    *,
+    barraca_id: uuid.UUID | None = None,
+    commit: bool = True,
+) -> int:
     """Restaura os saldos iniciais dos itens de demonstração de forma idempotente.
 
     Reset de demonstração (não é auditoria): sobrescreve saldos na tabela `itens`
-    sem alterar o ledger `movimentacoes`. Executar apenas com o sistema ocioso.
+    e remove cotas ativas associadas sem alterar o ledger `movimentacoes`.
     """
-    ids_demo = [dados["id"] for dados in ITENS_SEED_DEMO]
+    itens_alvo = listar_itens_seed_demo(barraca_id)
+    if not itens_alvo:
+        return 0
+
+    ids_demo = [dados["id"] for dados in itens_alvo]
     await session.execute(delete(CotaTerminal).where(CotaTerminal.item_id.in_(ids_demo)))
 
-    for dados in ITENS_SEED_DEMO:
+    for dados in itens_alvo:
         existente = await session.get(Item, dados["id"])
         if existente is None:
             session.add(Item(**dados))
@@ -108,4 +124,6 @@ async def executar_reestoque_demo(session: AsyncSession) -> None:
             existente.quantidade_disponivel = dados["quantidade_disponivel"]
             existente.quantidade_reservada = dados["quantidade_reservada"]
 
-    await session.commit()
+    if commit:
+        await session.commit()
+    return len(itens_alvo)

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import urllib.error
-import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -14,7 +12,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.auth.jwt import TokenPayload
-from app.clients.estoque_client import EstoqueClient, get_estoque_client
+from app.clients.estoque_client import EstoqueClient, StatusReestoque, get_estoque_client
 from app.config import settings
 from app.dependencies import get_optional_user
 from app.schemas.produto import (
@@ -187,29 +185,43 @@ async def get_produto(
 @router.post(
     "/reestocar",
     include_in_schema=False,
-    summary="Aciona o reestoque dos itens para demonstração",
+    summary="Aciona o reestoque dos itens para demonstração via gRPC",
 )
-async def reestocar_produtos() -> dict[str, str]:
-    """Chama o servico-estoque para reexecutar o seed de demonstração (somente demo)."""
+async def reestocar_produtos(estoque: EstoqueDep) -> dict[str, object]:
+    """Chama o servico-estoque via gRPC para reexecutar o seed de demonstração (somente demo)."""
     if not settings.permitir_reestoque_demo:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Reestoque de demonstração desabilitado neste ambiente",
         )
 
-    url = f"{settings.estoque_http_url.rstrip('/')}/reestocar"
-    req = urllib.request.Request(url, data=b"", method="POST")
+    resultado = await estoque.reestocar(request_uuid=uuid.uuid4())
+    if resultado.sucesso:
+        return {
+            "status": "ok",
+            "mensagem": "Estoque restaurado com sucesso",
+            "itens_restaurados": resultado.itens_restaurados,
+        }
 
-    def _do_post() -> bytes:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
-            return resp.read()
-
-    try:
-        await asyncio.to_thread(_do_post)
-        return {"status": "ok", "mensagem": "Estoque restaurado com sucesso"}
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        logger.warning("Falha ao acionar reestoque no servico-estoque: %s", exc)
+    if resultado.status == StatusReestoque.DESABILITADO:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Falha ao acionar reestoque no serviço de estoque",
-        ) from exc
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reestoque de demonstração desabilitado no serviço de estoque",
+        )
+    if resultado.status == StatusReestoque.ESTOQUE_BLOQUEADO:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Estoque em uso por outra operação; tente novamente em instantes",
+        )
+    if resultado.status == StatusReestoque.INDISPONIVEL:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Serviço de estoque temporariamente indisponível",
+            headers={"Retry-After": str(int(settings.circuit_breaker_reset_segundos))},
+        )
+
+    logger.warning("Falha ao acionar reestoque via gRPC no servico-estoque: %s", resultado.mensagem)
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="Falha ao acionar reestoque no serviço de estoque",
+    )
