@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import settings
 from app.demo import criar_router_demo
 from app.telemetry import CorrelationMiddleware
 
@@ -35,6 +36,7 @@ def criar_app_health(
         version="0.1.0",
         docs_url=None,
         redoc_url=None,
+        openapi_url=None,
     )
     app.add_middleware(CorrelationMiddleware)
 
@@ -66,6 +68,7 @@ def criar_app_health(
 
         return {"status": "ok", "servico": "servico-estoque"}
 
-    app.include_router(criar_router_demo(session_factory=session_factory))
+    if settings.permitir_reestoque_demo:
+        app.include_router(criar_router_demo(session_factory=session_factory))
 
     return app

@@ -33,6 +33,7 @@ from app.services.estoque_service import (
     ResultadoConsumoCota,
     ResultadoDevolucaoCota,
     ResultadoLiberacao,
+    ResultadoReestoque,
     ResultadoReserva,
     StatusAlocacaoCota,
     StatusConsumoCota,
@@ -78,7 +79,7 @@ def criar_servicer(
     estoque_pb2, estoque_pb2_grpc = carregar_stubs()
 
     class EstoqueServiceServicer(estoque_pb2_grpc.EstoqueServiceServicer):  # type: ignore[misc]
-        """Handler dos 7 RPCs de `EstoqueService` (reserva + Escrow multi-tenant)."""
+        """Handler dos 8 RPCs de `EstoqueService` (reserva + Escrow multi-tenant + reestoque)."""
 
         def _serializar_cotas(self, cotas: tuple[CotaResumo, ...]) -> list[object]:
             return [
@@ -357,5 +358,36 @@ def criar_servicer(
                 cotas = await servico.listar_cotas(barraca_id=barraca_id, terminal_id=terminal_id)
 
             return estoque_pb2.ListarCotasResponse(cotas=self._serializar_cotas(cotas))
+
+        async def Reestocar(self, request, context):
+            request_uuid = await _uuid_valido(
+                request.request_uuid or str(uuid.uuid4()), "request_uuid", context
+            )
+            barraca_id = (
+                await _uuid_valido(request.barraca_id, "barraca_id", context)
+                if request.barraca_id
+                else None
+            )
+
+            async with session_factory() as session:
+                servico = EstoqueService(session, lock_manager, publisher)
+                resultado: ResultadoReestoque = await servico.reestocar_demo(
+                    request_uuid=request_uuid,
+                    barraca_id=barraca_id,
+                )
+
+            logger.info(
+                "RPC Reestocar: barraca=%s status=%s itens=%d ator=%s",
+                barraca_id or "todas",
+                resultado.status.value,
+                resultado.itens_restaurados,
+                _ator_log(),
+            )
+            return estoque_pb2.ReestocarResponse(
+                sucesso=resultado.sucesso,
+                status=resultado.status.value,
+                mensagem=resultado.mensagem,
+                itens_restaurados=resultado.itens_restaurados,
+            )
 
     return EstoqueServiceServicer()

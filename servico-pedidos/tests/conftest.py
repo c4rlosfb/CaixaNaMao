@@ -28,9 +28,11 @@ from app.clients.estoque_client import (
     EstoqueClient,
     ItemEstoqueResult,
     ListarCotasResult,
+    ReestocarResult,
     ReleaseResult,
     ReservaResult,
     StatusCota,
+    StatusReestoque,
     StatusReserva,
     get_estoque_client,
 )
@@ -170,6 +172,14 @@ def mock_estoque_ok() -> EstoqueClient:
     mock.listar_cotas_barraca = AsyncMock(
         return_value=ListarCotasResult(sucesso=True, cotas=[])
     )
+    mock.reestocar = AsyncMock(
+        return_value=ReestocarResult(
+            sucesso=True,
+            status=StatusReestoque.CONFIRMADO,
+            mensagem="Estoque restaurado com sucesso",
+            itens_restaurados=6,
+        )
+    )
     return mock
 
 
@@ -221,6 +231,13 @@ def mock_estoque_insuficiente() -> EstoqueClient:
     )
     mock.listar_cotas_barraca = AsyncMock(
         return_value=ListarCotasResult(sucesso=True, cotas=[])
+    )
+    mock.reestocar = AsyncMock(
+        return_value=ReestocarResult(
+            sucesso=False,
+            status=StatusReestoque.ESTOQUE_BLOQUEADO,
+            mensagem="Estoque bloqueado",
+        )
     )
     return mock
 
