@@ -9,12 +9,18 @@ módulo é pulado.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import grpc
 import pytest
 import pytest_asyncio
+from sqlalchemy import func, select
 
+from app.config import settings
+from app.demo_seed import ITENS_SEED_DEMO
 from app.grpc_server.server import montar_servidor_grpc
+from app.models.cota_terminal import CotaTerminal
+from app.models.item import Item
 
 estoque_pb2 = pytest.importorskip("estoque_pb2", reason="stubs gRPC não gerados")
 estoque_pb2_grpc = pytest.importorskip("estoque_pb2_grpc", reason="stubs gRPC não gerados")
@@ -223,3 +229,77 @@ async def test_dois_itens_do_mesmo_pedido_pelo_contrato(session, stub, item_fact
     await session.refresh(item_b)
     assert (item_a.quantidade_disponivel, item_a.quantidade_reservada) == (4, 0)
     assert (item_b.quantidade_disponivel, item_b.quantidade_reservada) == (4, 0)
+
+
+async def test_reestocar_grpc_desabilitado_por_padrao(stub, monkeypatch: pytest.MonkeyPatch):
+    """Com PERMITIR_REESTOQUE_DEMO=false, o RPC Reestocar recusa sem tocar no banco."""
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", False)
+    resposta = await stub.Reestocar(
+        estoque_pb2.ReestocarRequest(request_uuid=str(uuid.uuid4()))
+    )
+    assert resposta.sucesso is False
+    assert resposta.status == "DESABILITADO"
+    assert resposta.itens_restaurados == 0
+
+
+async def test_reestocar_grpc_restaura_saldos_limpa_cotas_e_respeita_lock(
+    session,
+    stub,
+    lock_manager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """RPC Reestocar restaura os 6 itens, limpa cotas_terminais e respeita lock distribuído ativo."""
+    monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
+    coxinha = ITENS_SEED_DEMO[0]
+
+    session.add(
+        Item(
+            id=coxinha["id"],
+            barraca_id=coxinha["barraca_id"],
+            nome=coxinha["nome"],
+            descricao=coxinha["descricao"],
+            preco=coxinha["preco"],
+            quantidade_disponivel=2,
+            quantidade_reservada=3,
+        )
+    )
+    session.add(
+        CotaTerminal(
+            barraca_id=coxinha["barraca_id"],
+            item_id=coxinha["id"],
+            terminal_id=uuid.uuid4(),
+            quantidade_alocada=3,
+            expira_em=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    )
+    await session.commit()
+
+    # 1. Com lock ativo em um dos itens de demo, retorna ESTOQUE_BLOQUEADO
+    dono_externo = uuid.uuid4()
+    assert await lock_manager.adquirir(
+        coxinha["id"], dono_externo, barraca_id=coxinha["barraca_id"]
+    )
+    bloqueado = await stub.Reestocar(
+        estoque_pb2.ReestocarRequest(request_uuid=str(uuid.uuid4()))
+    )
+    assert bloqueado.sucesso is False
+    assert bloqueado.status == "ESTOQUE_BLOQUEADO"
+    await lock_manager.liberar(coxinha["id"], dono_externo, barraca_id=coxinha["barraca_id"])
+
+    # 2. Com lock livre, restaura os 6 itens e remove as cotas ativas
+    confirmado = await stub.Reestocar(
+        estoque_pb2.ReestocarRequest(request_uuid=str(uuid.uuid4()))
+    )
+    assert confirmado.sucesso is True
+    assert confirmado.status == "CONFIRMADO"
+    assert confirmado.itens_restaurados == len(ITENS_SEED_DEMO)
+
+    session.expire_all()
+    for esperado in ITENS_SEED_DEMO:
+        item_db = await session.get(Item, esperado["id"])
+        assert item_db is not None
+        assert item_db.quantidade_disponivel == esperado["quantidade_disponivel"]
+        assert item_db.quantidade_reservada == 0
+
+    total_cotas = await session.scalar(select(func.count()).select_from(CotaTerminal))
+    assert total_cotas == 0

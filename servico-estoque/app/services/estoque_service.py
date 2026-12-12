@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.event_publisher import EventPublisher, NullEventPublisher, novo_evento_estoque_atualizado
 from app.config import settings
+from app.demo_seed import executar_reestoque_demo, listar_itens_seed_demo
 from app.locking.redis_lock import LockIndisponivelError, RedisLockManager
 from app.models.cota_terminal import CotaTerminal
 from app.models.enums import TipoMovimentacao
@@ -101,6 +102,14 @@ class StatusDevolucaoCota(str, Enum):
     COTA_NAO_ENCONTRADA = "COTA_NAO_ENCONTRADA"
     ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
     ENTRADA_INVALIDA = "ENTRADA_INVALIDA"
+
+
+class StatusReestoque(str, Enum):
+    """Resultado de `Reestocar` via gRPC (issue #91)."""
+
+    CONFIRMADO = "CONFIRMADO"
+    ESTOQUE_BLOQUEADO = "ESTOQUE_BLOQUEADO"
+    DESABILITADO = "DESABILITADO"
 
 
 MOTIVOS_DEVOLUCAO_VALIDOS = frozenset({"DEVOLUCAO_VOLUNTARIA", "REVOGACAO_ADMIN"})
@@ -216,6 +225,17 @@ class ResultadoDevolucaoCota:
     @property
     def sucesso(self) -> bool:
         return self.status is StatusDevolucaoCota.CONFIRMADO
+
+
+@dataclass(frozen=True)
+class ResultadoReestoque:
+    status: StatusReestoque
+    mensagem: str
+    itens_restaurados: int = 0
+
+    @property
+    def sucesso(self) -> bool:
+        return self.status is StatusReestoque.CONFIRMADO
 
 
 def _agregar_itens(itens: Sequence[tuple[uuid.UUID, int]]) -> dict[uuid.UUID, int] | None:
@@ -924,6 +944,94 @@ class EstoqueService:
     ) -> ItemResumo | None:
         item = await self._repo.buscar_item(item_id, barraca_id)
         return ItemResumo.de_item(item) if item is not None else None
+
+    # ------------------------------------------------------------------
+    # Reestoque de demonstração via gRPC (issue #91)
+    # ------------------------------------------------------------------
+    async def reestocar_demo(
+        self,
+        *,
+        request_uuid: uuid.UUID,
+        barraca_id: uuid.UUID | None = None,
+    ) -> ResultadoReestoque:
+        """Restaura saldos de demonstração e limpa cotas sob lock distribuído ordenado."""
+        if not settings.permitir_reestoque_demo:
+            return ResultadoReestoque(
+                StatusReestoque.DESABILITADO,
+                "Reestoque de demonstração desabilitado neste ambiente",
+            )
+
+        itens_alvo = listar_itens_seed_demo(barraca_id)
+        if not itens_alvo:
+            return ResultadoReestoque(
+                StatusReestoque.CONFIRMADO,
+                "Nenhum item de demonstração encontrado para a barraca informada",
+                itens_restaurados=0,
+            )
+
+        pares_ordenados = sorted(
+            {(dados["barraca_id"], dados["id"]) for dados in itens_alvo},
+            key=lambda par: (str(par[0]), str(par[1])),
+        )
+        adquiridos: list[tuple[uuid.UUID, uuid.UUID]] = []
+        for bid, iid in pares_ordenados:
+            try:
+                ok = await self._lock.adquirir(iid, request_uuid, barraca_id=bid)
+            except LockIndisponivelError as exc:
+                logger.error("Reestoque recusado (fail closed no Redis): %s", exc)
+                for bid_acq, iid_acq in reversed(adquiridos):
+                    await self._liberar_lock(iid_acq, request_uuid, bid_acq)
+                return ResultadoReestoque(
+                    StatusReestoque.ESTOQUE_BLOQUEADO,
+                    "Serviço de locking indisponível; reestoque recusado (fail closed)",
+                )
+            if not ok:
+                for bid_acq, iid_acq in reversed(adquiridos):
+                    await self._liberar_lock(iid_acq, request_uuid, bid_acq)
+                return ResultadoReestoque(
+                    StatusReestoque.ESTOQUE_BLOQUEADO,
+                    "Item bloqueado por outra operação em andamento; tente novamente",
+                )
+            adquiridos.append((bid, iid))
+
+        precisa_liberar = True
+        try:
+            async with AsyncExitStack() as stack:
+                for bid, iid in adquiridos:
+                    await stack.enter_async_context(
+                        self._lock.manter_vivo(iid, request_uuid, barraca_id=bid)
+                    )
+
+                restaurados = await executar_reestoque_demo(
+                    self._session,
+                    barraca_id=barraca_id,
+                    commit=False,
+                )
+
+                for bid, iid in adquiridos:
+                    if not await self._posse_confirmada(iid, request_uuid, bid):
+                        precisa_liberar = False
+                        await self._session.rollback()
+                        return ResultadoReestoque(
+                            StatusReestoque.ESTOQUE_BLOQUEADO,
+                            "Lease do lock perdido durante o reestoque; operação descartada",
+                        )
+
+                await self._session.commit()
+        except SQLAlchemyError:
+            await self._session.rollback()
+            logger.exception("Falha ao executar reestoque de demonstração via gRPC")
+            raise
+        finally:
+            if precisa_liberar:
+                for bid, iid in reversed(adquiridos):
+                    await self._liberar_lock(iid, request_uuid, bid)
+
+        return ResultadoReestoque(
+            StatusReestoque.CONFIRMADO,
+            "Estoque restaurado com sucesso",
+            itens_restaurados=restaurados,
+        )
 
     # ------------------------------------------------------------------
     # Internos
