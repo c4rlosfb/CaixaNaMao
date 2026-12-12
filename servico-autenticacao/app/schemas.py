@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.security import TAMANHO_MAXIMO_SENHA
 
-Role = Literal["ADMIN", "BARRACA"]
+Role = Literal["ADMIN", "LOJA", "BARRACA"]
 
 
 class LoginRequest(BaseModel):
@@ -35,11 +35,13 @@ class TokenResponse(BaseModel):
     expires_in: int
     role: Role
     barraca_id: uuid.UUID | None
+    loja_id: uuid.UUID | None = None
     nome: str | None = None
     email: str | None = None
     oauth_provider: str | None = None
     auth_method: str | None = None
     nome_barraca: str | None = None
+    nome_loja: str | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -67,6 +69,8 @@ class MeResponse(BaseModel):
     barraca_id: uuid.UUID | None
     barraca_nome: str | None
     barraca_ativa: bool | None
+    loja_id: uuid.UUID | None = None
+    nome_loja: str | None = None
     email: str | None = None
     oauth_provider: str | None = None
     auth_method: str = "password"
@@ -74,11 +78,17 @@ class MeResponse(BaseModel):
 
 
 class BarracaCreate(BaseModel):
-    """Criação de barraca + credencial compartilhada pelo ADMIN."""
+    """Criação de barraca + credencial compartilhada pelo ADMIN.
+
+    `loja_id` é opcional para retrocompatibilidade: sem ele, a barraca nasce
+    na loja padrão (v1). O ADMIN pode criar barracas em qualquer loja; o
+    operador `LOJA` só na própria (`/auth/loja/barracas`).
+    """
 
     nome: str = Field(min_length=3, max_length=120)
     login: str = Field(min_length=3, max_length=80, pattern=r"^[a-zA-Z0-9._-]+$")
     senha: str = Field(min_length=8, max_length=TAMANHO_MAXIMO_SENHA)
+    loja_id: uuid.UUID | None = None
 
     @field_validator("login")
     @classmethod
@@ -112,9 +122,65 @@ class BarracaResponse(BaseModel):
     nome: str
     ativa: bool
     criado_em: datetime
+    loja_id: uuid.UUID | None = None
     login: str | None = None
     usuario_id: uuid.UUID | None = None
     usuario_ativo: bool | None = None
+
+
+class BarracaUpdate(BaseModel):
+    """Atualização parcial da barraca pelo operador `LOJA` (própria loja)."""
+
+    nome: str | None = Field(default=None, min_length=3, max_length=120)
+    ativa: bool | None = None
+
+    @field_validator("nome")
+    @classmethod
+    def normalizar_nome(cls, valor: str | None) -> str | None:
+        return valor.strip() if valor is not None else None
+
+
+class LojaCreate(BaseModel):
+    """Criação de loja pelo ADMIN (hierarquia v2, issue #90)."""
+
+    nome: str = Field(min_length=3, max_length=120)
+    slug: str = Field(min_length=3, max_length=80, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    ativa: bool = True
+
+    @field_validator("slug")
+    @classmethod
+    def normalizar_slug(cls, valor: str) -> str:
+        return valor.strip().lower()
+
+    @field_validator("nome")
+    @classmethod
+    def normalizar_nome(cls, valor: str) -> str:
+        return valor.strip()
+
+
+class LojaUpdate(BaseModel):
+    """Atualização parcial da loja: nome e/ou ativação."""
+
+    nome: str | None = Field(default=None, min_length=3, max_length=120)
+    ativa: bool | None = None
+
+    @field_validator("nome")
+    @classmethod
+    def normalizar_nome(cls, valor: str | None) -> str | None:
+        return valor.strip() if valor is not None else None
+
+
+class LojaResponse(BaseModel):
+    """Loja exposta ao ADMIN e usada para escopar o perfil LOJA."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    nome: str
+    slug: str
+    ativa: bool
+    criado_em: datetime
+    total_barracas: int = 0
 
 
 class MensagemResponse(BaseModel):
@@ -172,6 +238,7 @@ class AuditEventCreate(BaseModel):
     oauth_provider: AuditOAuthProvider | None = None
     role: Role | None = None
     barraca_id: uuid.UUID | None = None
+    loja_id: uuid.UUID | None = None
     terminal_id: uuid.UUID | None = None
     servico_origem: ServicoOrigem
     acao: str = Field(min_length=1, max_length=60)
@@ -204,6 +271,7 @@ class AuditLogResponse(BaseModel):
     oauth_provider: str | None
     role: str | None
     barraca_id: uuid.UUID | None
+    loja_id: uuid.UUID | None = None
     terminal_id: uuid.UUID | None
     servico_origem: str
     acao: str

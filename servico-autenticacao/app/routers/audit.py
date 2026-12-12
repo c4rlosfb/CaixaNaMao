@@ -8,12 +8,12 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.deps import get_current_user, get_sessao
-from app.models.entities import AuditLog, Usuario
+from app.models.entities import AuditLog, Barraca, Usuario
 from app.schemas import (
     AuditEventCreate,
     AuditEventResponse,
@@ -103,6 +103,7 @@ async def ingerir_evento(
         oauth_provider=dados.oauth_provider,
         role=dados.role,
         barraca_id=dados.barraca_id,
+        loja_id=dados.loja_id,
         terminal_id=dados.terminal_id,
         servico_origem=dados.servico_origem,
         acao=dados.acao[:60],
@@ -126,7 +127,7 @@ async def ingerir_evento(
 @router.get(
     "/acoes",
     response_model=AuditLogListResponse,
-    summary="Consulta a trilha de auditoria (ADMIN global; BARRACA do próprio tenant)",
+    summary="Consulta a trilha de auditoria (ADMIN global; LOJA da própria loja; BARRACA do próprio tenant)",
 )
 async def listar_acoes(
     usuario: UsuarioDep,
@@ -134,6 +135,7 @@ async def listar_acoes(
     usuario_id: Annotated[uuid.UUID | None, Query()] = None,
     actor_email: Annotated[str | None, Query(max_length=320)] = None,
     barraca_id: Annotated[uuid.UUID | None, Query()] = None,
+    loja_id: Annotated[uuid.UUID | None, Query()] = None,
     acao: Annotated[str | None, Query(max_length=60)] = None,
     servico_origem: Annotated[ServicoOrigem | None, Query()] = None,
     correlation_id: Annotated[uuid.UUID | None, Query()] = None,
@@ -142,13 +144,51 @@ async def listar_acoes(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AuditLogListResponse:
-    """Lista eventos com isolamento rigoroso por barraca para role BARRACA."""
+    """Lista eventos com isolamento rigoroso por tenant.
+
+    - `BARRACA`: só o próprio `barraca_id` (query param ignorado, como na v1).
+    - `LOJA`: própria loja e barracas dela; qualquer recurso de outra loja
+      responde 403 em vez de vazar ou mascarar o erro.
+    - `ADMIN`: trilha completa, com filtros opcionais de barraca/loja.
+    """
     filtros = []
     if usuario.role == "BARRACA":
         # Ignora qualquer barraca_id vindo da query: o tenant do JWT manda.
         filtros.append(AuditLog.barraca_id == usuario.barraca_id)
-    elif barraca_id is not None:
-        filtros.append(AuditLog.barraca_id == barraca_id)
+    elif usuario.role == "LOJA":
+        if loja_id is not None and loja_id != usuario.loja_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Consulta de auditoria restrita à própria loja",
+            )
+        if barraca_id is not None:
+            alvo = await sessao.get(Barraca, barraca_id)
+            if alvo is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Barraca não encontrada",
+                )
+            if alvo.loja_id != usuario.loja_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Barraca pertence a outra loja",
+                )
+            filtros.append(AuditLog.barraca_id == barraca_id)
+        else:
+            barracas_da_loja = select(Barraca.id).where(
+                Barraca.loja_id == usuario.loja_id
+            )
+            filtros.append(
+                or_(
+                    AuditLog.loja_id == usuario.loja_id,
+                    AuditLog.barraca_id.in_(barracas_da_loja),
+                )
+            )
+    else:
+        if barraca_id is not None:
+            filtros.append(AuditLog.barraca_id == barraca_id)
+        if loja_id is not None:
+            filtros.append(AuditLog.loja_id == loja_id)
 
     if usuario_id is not None:
         filtros.append(AuditLog.usuario_id == usuario_id)

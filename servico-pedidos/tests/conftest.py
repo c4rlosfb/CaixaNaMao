@@ -257,6 +257,7 @@ def make_test_token(
     role: str | None = "BARRACA",
     barraca_id: uuid.UUID | None = BARRACA_PADRAO_ID,
     incluir_barraca_id: bool = True,
+    loja_id: uuid.UUID | None = None,
     email: str | None = None,
     nome: str | None = None,
     oauth_provider: str | None = None,
@@ -266,8 +267,10 @@ def make_test_token(
     claims: dict[str, object] = {"sub": str(vendedor_id), "exp": exp}
     if role is not None:
         claims["role"] = role
-    if incluir_barraca_id and barraca_id is not None and role != "ADMIN":
+    if incluir_barraca_id and barraca_id is not None and role not in ("ADMIN", "LOJA"):
         claims["barraca_id"] = str(barraca_id)
+    if loja_id is not None:
+        claims["loja_id"] = str(loja_id)
     if email is not None:
         claims["email"] = email
     if nome is not None:
