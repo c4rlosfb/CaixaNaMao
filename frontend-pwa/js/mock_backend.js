@@ -7,15 +7,20 @@ import { gerarUUID } from "./db.js";
 const STORAGE_KEY = "caixanamao_demo_backend_v1";
 
 function criarEstadoInicial() {
+  const l1 = "cccccccc-3333-3333-3333-333333333333";
   const b1 = "aaaaaaaa-1111-1111-1111-111111111111";
   const b2 = "bbbbbbbb-2222-2222-2222-222222222222";
   return {
+    lojas: [
+      { id: l1, nome: "CaixaNaMão Demo", slug: "caixanamao-demo", ativa: true },
+    ],
     barracas: [
-      { id: b1, nome: "Barraca 01 - Carlos & Edu", login: "barraca01", senha: "123456", ativa: true },
-      { id: b2, nome: "Barraca 02 - Luan", login: "barraca02", senha: "123456", ativa: true },
+      { id: b1, loja_id: l1, nome: "Barraca 01 - Carlos & Edu", login: "barraca01", senha: "123456", ativa: true },
+      { id: b2, loja_id: l1, nome: "Barraca 02 - Luan", login: "barraca02", senha: "123456", ativa: true },
     ],
     usuarios: [
-      { id: "00000000-0000-0000-0000-000000000001", login: "admin", senha: "admin123", role: "ADMIN", barraca_id: null, nome: "Administrador Mestre" },
+      { id: "00000000-0000-0000-0000-000000000001", login: "admin", senha: "admin123", role: "ADMIN", barraca_id: null, loja_id: null, nome: "Administrador Mestre" },
+      { id: "00000000-0000-0000-0000-000000000002", login: "loja", senha: "loja123", role: "LOJA", barraca_id: null, loja_id: l1, nome: "Gestor Loja Demo" },
     ],
     itens: [
       { id: "11111111-1111-1111-1111-111111111111", barraca_id: b1, nome: "Coxinha", descricao: "Salgado de frango assado", preco: 5.5, quantidade_disponivel: 20, quantidade_reservada: 0 },
@@ -83,7 +88,27 @@ function lerEstado() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(inicial));
     return inicial;
   }
-  return JSON.parse(bruto);
+  const estado = JSON.parse(bruto);
+  const lojaPadraoId = "cccccccc-3333-3333-3333-333333333333";
+  if (!Array.isArray(estado.lojas)) {
+    estado.lojas = [{ id: lojaPadraoId, nome: "CaixaNaMão Demo", slug: "caixanamao-demo", ativa: true }];
+  }
+  for (const b of estado.barracas || []) {
+    if (!b.loja_id) b.loja_id = lojaPadraoId;
+  }
+  if (!estado.usuarios?.some((u) => u.role === "LOJA")) {
+    estado.usuarios = estado.usuarios || [];
+    estado.usuarios.push({
+      id: "00000000-0000-0000-0000-000000000002",
+      login: "loja",
+      senha: "loja123",
+      role: "LOJA",
+      barraca_id: null,
+      loja_id: lojaPadraoId,
+      nome: "Gestor Loja Demo",
+    });
+  }
+  return estado;
 }
 
 function salvarEstado(estado) {
@@ -188,24 +213,43 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
 
   if (method === "POST" && path === "/auth/login") {
     const { login, senha } = body || {};
-    const admin = estado.usuarios.find((u) => u.login === login && u.senha === senha);
-    if (admin) {
-      const access = emitirTokenFake({ sub: admin.id, role: "ADMIN", barraca_id: null, nome: admin.nome, login: admin.login });
+    const usuario = estado.usuarios.find((u) => u.login === login && u.senha === senha);
+    if (usuario) {
+      const lojaObj = usuario.loja_id ? (estado.lojas || []).find((l) => l.id === usuario.loja_id) : null;
+      if (usuario.role === "LOJA" && lojaObj && !lojaObj.ativa) {
+        throw { status: 403, message: "Acesso da loja desativado (Demo)." };
+      }
+      const access = emitirTokenFake({
+        sub: usuario.id,
+        role: usuario.role,
+        barraca_id: null,
+        loja_id: usuario.loja_id || null,
+        nome: usuario.nome,
+        login: usuario.login,
+      });
       return {
         status: 200,
         correlationId: cid,
-        data: { access_token: access, refresh_token: access, role: "ADMIN", barraca_id: null, nome_barraca: admin.nome },
+        data: {
+          access_token: access,
+          refresh_token: access,
+          role: usuario.role,
+          barraca_id: null,
+          loja_id: usuario.loja_id || null,
+          nome_loja: lojaObj ? lojaObj.nome : null,
+          nome_barraca: usuario.role === "ADMIN" ? usuario.nome : null,
+        },
       };
     }
     const barraca = estado.barracas.find((b) => b.login === login && b.senha === senha);
     if (!barraca) throw { status: 401, message: "Login ou senha invalidos (Demo)." };
     if (!barraca.ativa) throw { status: 403, message: "Barraca desativada pelo ADMIN." };
 
-    const access = emitirTokenFake({ sub: barraca.id, role: "BARRACA", barraca_id: barraca.id, nome: barraca.nome, login: barraca.login });
+    const access = emitirTokenFake({ sub: barraca.id, role: "BARRACA", barraca_id: barraca.id, loja_id: barraca.loja_id || null, nome: barraca.nome, login: barraca.login });
     return {
       status: 200,
       correlationId: cid,
-      data: { access_token: access, refresh_token: access, role: "BARRACA", barraca_id: barraca.id, nome_barraca: barraca.nome },
+      data: { access_token: access, refresh_token: access, role: "BARRACA", barraca_id: barraca.id, loja_id: barraca.loja_id || null, nome_barraca: barraca.nome },
     };
   }
 
@@ -239,9 +283,20 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     const limit = Math.min(200, Math.max(1, Number(params.get("limit") || 50)));
 
     let itens = Array.isArray(estado.audit_logs) ? [...estado.audit_logs] : [];
-    // RBAC rigoroso: BARRACA ve estritamente a propria barraca_id
-    if (user.role !== "ADMIN") {
+    // RBAC rigoroso: BARRACA ve propria barraca; LOJA ve propria loja e suas barracas; ADMIN ve tudo
+    if (user.role === "BARRACA") {
       itens = itens.filter((a) => String(a.barraca_id) === String(user.barraca_id));
+    } else if (user.role === "LOJA") {
+      const idsBarracasLoja = new Set(
+        (estado.barracas || [])
+          .filter((b) => String(b.loja_id) === String(user.loja_id))
+          .map((b) => String(b.id))
+      );
+      itens = itens.filter(
+        (a) =>
+          String(a.loja_id || "") === String(user.loja_id) ||
+          (a.barraca_id && idsBarracasLoja.has(String(a.barraca_id)))
+      );
     }
     if (filtroEmail) {
       itens = itens.filter(
@@ -383,6 +438,153 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     salvarEstado(estado);
     const cotas = estado.cotas.filter((c) => c.barraca_id === user.barraca_id && c.terminal_id === terminal_id);
     return { status: 200, correlationId: cid, data: { resultados, cotas } };
+  }
+
+  // Pedido assíncrono (202 Accepted — Issue #95 / #97)
+  if (method === "POST" && path === "/pedidos/async") {
+    if (user.role !== "BARRACA") {
+      throw { status: 403, message: "Apenas operadores BARRACA podem enfileirar pedidos." };
+    }
+    const itensReq = Array.isArray(body?.itens) ? body.itens : [];
+    if (!itensReq.length) throw { status: 422, message: "Informe ao menos 1 item." };
+
+    let total = 0;
+    for (const it of itensReq) {
+      const prod = estado.itens.find((p) => p.id === it.item_id && p.barraca_id === user.barraca_id);
+      if (!prod) throw { status: 422, message: "Item não pertence à barraca." };
+      if (prod.quantidade_disponivel < Number(it.quantidade)) {
+        throw { status: 409, message: `Estoque central insuficiente para ${prod.nome}.` };
+      }
+      total += Number(prod.preco) * Number(it.quantidade);
+    }
+    for (const it of itensReq) {
+      const prod = estado.itens.find((p) => p.id === it.item_id && p.barraca_id === user.barraca_id);
+      prod.quantidade_disponivel -= Number(it.quantidade);
+    }
+    const pedidoId = gerarUUID();
+    estado.pedidos.push({
+      pedido_id: pedidoId,
+      id: pedidoId,
+      barraca_id: user.barraca_id,
+      status: "CONFIRMADO",
+      total: total.toFixed(2),
+      itens: itensReq,
+      criado_em: new Date().toISOString(),
+    });
+    registrarAuditDemo(estado, {
+      actor_nome: user.nome || user.login || "Operador",
+      actor_email: user.email || `${user.login || "operador"}@caixanamao.local`,
+      oauth_provider: user.oauth_provider || "local",
+      auth_method: user.auth_method || "password",
+      role: user.role,
+      barraca_id: user.barraca_id,
+      loja_id: user.loja_id || null,
+      terminal_id: null,
+      servico_origem: "servico-pedidos",
+      acao: "PEDIDO_CRIADO",
+      recurso_tipo: "pedido",
+      recurso_id: pedidoId,
+      sucesso: true,
+      correlation_id: cid,
+    });
+    salvarEstado(estado);
+    return {
+      status: 202,
+      correlationId: cid,
+      data: {
+        pedido_id: pedidoId,
+        status: "ENFILEIRADO",
+        status_url: `/pedidos/${pedidoId}`,
+        eventos_url: `/pedidos/${pedidoId}/eventos`,
+        correlation_id: cid,
+      },
+    };
+  }
+
+  const matchPedidoGet = path.match(/^\/pedidos\/([^/]+)$/);
+  if (method === "GET" && matchPedidoGet) {
+    const pid = matchPedidoGet[1];
+    const pedido = estado.pedidos.find((p) => p.pedido_id === pid || p.id === pid);
+    if (!pedido) throw { status: 404, message: "Pedido ainda não persistido." };
+    if (user.role === "BARRACA" && String(pedido.barraca_id) !== String(user.barraca_id)) {
+      throw { status: 404, message: "Pedido não encontrado." };
+    }
+    return { status: 200, correlationId: cid, data: { ...pedido, id: pedido.id || pedido.pedido_id, status: pedido.status || "CONFIRMADO" } };
+  }
+
+  // Rotas LOJA (Hierarquia 3 níveis — Issue #90 / #97)
+  if (path.startsWith("/auth/loja/")) {
+    if (user.role !== "LOJA") {
+      throw { status: 403, message: "Acesso restrito ao perfil LOJA." };
+    }
+    if (method === "GET" && path === "/auth/loja/barracas") {
+      const lista = estado.barracas
+        .filter((b) => String(b.loja_id) === String(user.loja_id))
+        .map(({ senha, ...rest }) => rest);
+      return { status: 200, correlationId: cid, data: lista };
+    }
+    if (method === "POST" && path === "/auth/loja/barracas") {
+      const { nome, login, senha } = body || {};
+      if (estado.barracas.some((b) => b.login === login)) {
+        throw { status: 409, message: "Login ja cadastrado." };
+      }
+      const id = gerarUUID();
+      const nova = { id, loja_id: user.loja_id, nome, login, senha, ativa: true };
+      estado.barracas.push(nova);
+      estado.itens.push(
+        { id: gerarUUID(), barraca_id: id, nome: "Coxinha", descricao: "Salgado padrao", preco: 5.5, quantidade_disponivel: 25, quantidade_reservada: 0 },
+        { id: gerarUUID(), barraca_id: id, nome: "Agua mineral", descricao: "Garrafa 500ml", preco: 3.0, quantidade_disponivel: 20, quantidade_reservada: 0 }
+      );
+      registrarAuditDemo(estado, {
+        actor_nome: user.nome || user.login || "Gestor Loja",
+        actor_email: `${user.login || "loja"}@caixanamao.local`,
+        oauth_provider: "local",
+        auth_method: "password",
+        role: "LOJA",
+        barraca_id: id,
+        loja_id: user.loja_id,
+        terminal_id: null,
+        servico_origem: "servico-autenticacao",
+        acao: "BARRACA_CRIADA",
+        recurso_tipo: "barraca",
+        recurso_id: id,
+        sucesso: true,
+        correlation_id: cid,
+      });
+      salvarEstado(estado);
+      const { senha: _s, ...pub } = nova;
+      return { status: 201, correlationId: cid, data: pub };
+    }
+    const matchLojaPatch = path.match(/^\/auth\/loja\/barracas\/([^/]+)$/);
+    if (method === "PATCH" && matchLojaPatch) {
+      const barraca = estado.barracas.find((b) => b.id === matchLojaPatch[1]);
+      if (!barraca) throw { status: 404, message: "Barraca não encontrada." };
+      if (String(barraca.loja_id) !== String(user.loja_id)) {
+        throw { status: 403, message: "Barraca pertence a outra loja." };
+      }
+      if (body?.nome !== undefined) barraca.nome = body.nome;
+      if (body?.ativa !== undefined) barraca.ativa = Boolean(body.ativa);
+      registrarAuditDemo(estado, {
+        actor_nome: user.nome || user.login || "Gestor Loja",
+        actor_email: `${user.login || "loja"}@caixanamao.local`,
+        oauth_provider: "local",
+        auth_method: "password",
+        role: "LOJA",
+        barraca_id: barraca.id,
+        loja_id: user.loja_id,
+        terminal_id: null,
+        servico_origem: "servico-autenticacao",
+        acao: "BARRACA_ATUALIZADA",
+        recurso_tipo: "barraca",
+        recurso_id: barraca.id,
+        sucesso: true,
+        correlation_id: cid,
+      });
+      salvarEstado(estado);
+      const { senha: _s, ...pub } = barraca;
+      return { status: 200, correlationId: cid, data: pub };
+    }
+    throw { status: 404, message: `Rota loja demo nao encontrada: ${method} ${path}` };
   }
 
   // Rotas ADMIN
