@@ -71,13 +71,24 @@ class HistoricoNotificacoes:
         self._itens.appendleft(notificacao)
 
     async def registrar_async(self, notificacao: Notificacao) -> None:
-        """Registra no buffer local e replica na lista compartilhada do Redis (`LPUSH` + `LTRIM`)."""
+        """Registra no buffer local e replica na lista compartilhada do Redis (`LPUSH` + `LTRIM`).
+
+        Em falha do Redis, o registro permanece no fallback em memória (escopo por réplica,
+        não durável após reinício ou troca de réplica).
+        """
         self.registrar(notificacao)
         if self._redis is None:
             return
         try:
-            await self._redis.lpush(self._redis_key, notificacao.model_dump_json())
-            await self._redis.ltrim(self._redis_key, 0, self._max_itens - 1)
+            pipeline_fn = getattr(self._redis, "pipeline", None)
+            if callable(pipeline_fn):
+                async with pipeline_fn(transaction=True) as pipe:
+                    pipe.lpush(self._redis_key, notificacao.model_dump_json())
+                    pipe.ltrim(self._redis_key, 0, self._max_itens - 1)
+                    await pipe.execute()
+            else:
+                await self._redis.lpush(self._redis_key, notificacao.model_dump_json())
+                await self._redis.ltrim(self._redis_key, 0, self._max_itens - 1)
         except (RedisError, OSError) as exc:
             logger.warning(
                 "Redis indisponível ao gravar histórico em %s (%s) — mantido no fallback em memória",
