@@ -1,13 +1,12 @@
-"""Cliente resiliente de emissão de eventos de auditoria (ADR-011 / Issue #63).
+"""Cliente resiliente de emissão de eventos de auditoria (ADR-011 / Issues #63 e #95).
 
-Envia eventos estruturados para o `servico-autenticacao` (`POST /audit/events`)
-de forma **assíncrona, não-bloqueante e tolerante a falhas (best-effort /
-fail-open)**: uma indisponibilidade ou timeout do coletor de auditoria **nunca**
-pode impedir uma venda, alocação de cota ou sincronização offline.
+Publica eventos estruturados na fila AWS SQS `caixanamao-auditoria-eventos` de forma
+**assíncrona, não-bloqueante e tolerante a falhas (best-effort / fail-open)**,
+mantendo fallback automático via HTTP (`POST {AUTH_SERVICE_URL}/audit/events`)
+quando o SQS de auditoria não estiver configurado ou disponível.
 
 Segurança:
-- Autenticação serviço-a-serviço via `X-Internal-Audit-Token` (nunca envia JWT
-  do usuário como credencial de serviço);
+- No fallback HTTP, autentica serviço-a-serviço via `X-Internal-Audit-Token`;
 - Sanitização recursiva do campo `detalhes` removendo chaves sensíveis
   (`authorization`, `token`, `password`, `senha`, `secret`, etc.).
 """
@@ -15,11 +14,17 @@ Segurança:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
+import boto3
 import httpx
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 from app.auth.jwt import TokenPayload
 from app.config import settings
@@ -45,9 +50,6 @@ _CHAVES_SENSIVEIS = frozenset(
     }
 )
 
-# Conjunto global de tarefas em voo no processo (dimensionado para o singleton
-# `get_audit_client()`), garantindo referência forte contra GC e drenagem limpa
-# em `aguardar_auditorias()`.
 _tarefas_auditoria: set[asyncio.Task[bool]] = set()
 
 
@@ -72,7 +74,7 @@ async def aguardar_auditorias() -> None:
 
 
 class AuditClient:
-    """Emissor assíncrono best-effort para `POST {AUTH_SERVICE_URL}/audit/events`."""
+    """Emissor assíncrono best-effort para SQS (`caixanamao-auditoria-eventos`) com fallback HTTP."""
 
     def __init__(
         self,
@@ -82,6 +84,14 @@ class AuditClient:
         timeout_segundos: float | None = None,
         max_inflight: int | None = None,
         http_client: httpx.AsyncClient | None = None,
+        sqs_queue_name: str | None = None,
+        sqs_client: Any | None = None,
+        sqs_habilitado: bool | None = None,
+        endpoint_url: str | None = None,
+        region_name: str | None = None,
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        aws_session_token: str | None = None,
     ) -> None:
         self._base_url = (base_url if base_url is not None else settings.auth_service_url).rstrip(
             "/"
@@ -96,6 +106,155 @@ class AuditClient:
         self._max_inflight = max(1, limite)
         self._external_client = http_client
         self._owned_client: httpx.AsyncClient | None = None
+
+        raw_queue = (
+            sqs_queue_name if sqs_queue_name is not None else settings.sqs_queue_auditoria
+        )
+        self._sqs_queue_name = (raw_queue or "").strip()
+        self._injected_sqs = sqs_client
+        self._owned_sqs: Any | None = None
+        self._sqs_queue_url: str | None = None
+
+        raw_ep = endpoint_url if endpoint_url is not None else settings.aws_endpoint_url
+        self._endpoint_url = raw_ep.strip() if raw_ep and raw_ep.strip() else None
+        self._region_name = region_name or settings.aws_default_region
+        self._aws_access_key_id = (
+            aws_access_key_id
+            if aws_access_key_id is not None
+            else settings.aws_access_key_id
+        )
+        self._aws_secret_access_key = (
+            aws_secret_access_key
+            if aws_secret_access_key is not None
+            else settings.aws_secret_access_key
+        )
+        self._aws_session_token = (
+            aws_session_token
+            if aws_session_token is not None
+            else settings.aws_session_token
+        )
+        self._sqs_habilitado_override = (
+            sqs_habilitado
+            if sqs_habilitado is not None
+            else settings.sqs_auditoria_habilitado
+        )
+
+    @property
+    def sqs_configurado(self) -> bool:
+        """Indica se o envio primário de auditoria via fila SQS está habilitado."""
+        if not self._sqs_queue_name:
+            return False
+        if self._injected_sqs is not None:
+            return True
+        if self._sqs_habilitado_override is not None:
+            return bool(self._sqs_habilitado_override)
+        if self._external_client is not None:
+            return False
+        return bool(
+            self._endpoint_url
+            or (self._aws_access_key_id and self._aws_access_key_id.strip())
+            or os.path.exists("/.dockerenv")
+        )
+
+    def _obter_sqs_client(self) -> Any:
+        if self._injected_sqs is not None:
+            return self._injected_sqs
+        if self._owned_sqs is None:
+            kwargs: dict[str, Any] = {
+                "region_name": self._region_name,
+                "config": Config(
+                    connect_timeout=2.0,
+                    read_timeout=2.0,
+                    retries={"max_attempts": 1, "mode": "standard"},
+                ),
+            }
+            if self._endpoint_url:
+                kwargs["endpoint_url"] = self._endpoint_url
+                kwargs["aws_access_key_id"] = self._aws_access_key_id or "test"
+                kwargs["aws_secret_access_key"] = self._aws_secret_access_key or "test"
+            elif (
+                self._aws_access_key_id
+                and self._aws_secret_access_key
+                and self._aws_access_key_id != "test"
+                and self._aws_secret_access_key != "test"
+            ):
+                kwargs["aws_access_key_id"] = self._aws_access_key_id
+                kwargs["aws_secret_access_key"] = self._aws_secret_access_key
+                if self._aws_session_token:
+                    kwargs["aws_session_token"] = self._aws_session_token
+            self._owned_sqs = boto3.client("sqs", **kwargs)
+        return self._owned_sqs
+
+    def _obter_sqs_queue_url(self, sqs: Any) -> str:
+        if self._sqs_queue_url is not None:
+            return self._sqs_queue_url
+        try:
+            resp = sqs.get_queue_url(QueueName=self._sqs_queue_name)
+            self._sqs_queue_url = str(resp["QueueUrl"])
+            return self._sqs_queue_url
+        except ClientError as exc:
+            codigo = exc.response.get("Error", {}).get("Code", "")
+            if (
+                codigo in ("AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist")
+                and settings.sqs_auto_create_queues
+                and bool(self._endpoint_url)
+            ):
+                dlq_name = f"{self._sqs_queue_name}-dlq"
+                dlq_url = str(
+                    sqs.create_queue(
+                        QueueName=dlq_name,
+                        Attributes={"MessageRetentionPeriod": "345600"},
+                    )["QueueUrl"]
+                )
+                dlq_arn = sqs.get_queue_attributes(
+                    QueueUrl=dlq_url,
+                    AttributeNames=["QueueArn"],
+                )["Attributes"]["QueueArn"]
+                redrive = json.dumps(
+                    {"deadLetterTargetArn": dlq_arn, "maxReceiveCount": "3"}
+                )
+                created = sqs.create_queue(
+                    QueueName=self._sqs_queue_name,
+                    Attributes={
+                        "MessageRetentionPeriod": "345600",
+                        "RedrivePolicy": redrive,
+                    },
+                )
+                self._sqs_queue_url = str(created["QueueUrl"])
+                return self._sqs_queue_url
+            raise
+
+    def _publicar_sqs_sync(self, payload: dict[str, Any]) -> bool:
+        event_id = str(uuid.uuid4())
+        corr_id = str(payload.get("correlation_id") or get_correlation_id() or uuid.uuid4())
+        req_id = str(payload.get("request_id") or get_request_id() or uuid.uuid4())
+        envelope = {
+            **payload,
+            "event_id": event_id,
+            "event_type": "AuditEvent",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "payload": payload,
+        }
+        sqs = self._obter_sqs_client()
+        queue_url = self._obter_sqs_queue_url(sqs)
+        sqs.send_message(
+            QueueUrl=queue_url,
+            MessageBody=json.dumps(envelope, default=str),
+            MessageAttributes={
+                "event_id": {"DataType": "String", "StringValue": event_id},
+                "correlation_id": {"DataType": "String", "StringValue": corr_id},
+                "request_id": {"DataType": "String", "StringValue": req_id},
+                "servico_origem": {
+                    "DataType": "String",
+                    "StringValue": str(payload.get("servico_origem") or "servico-pedidos"),
+                },
+                "acao": {
+                    "DataType": "String",
+                    "StringValue": str(payload.get("acao") or "-"),
+                },
+            },
+        )
+        return True
 
     def _obter_http_client(self) -> httpx.AsyncClient:
         if self._external_client is not None:
@@ -142,6 +301,57 @@ class AuditClient:
             "sucesso": sucesso,
         }
 
+    async def _enviar_fallback_http(
+        self,
+        payload: dict[str, Any],
+        *,
+        acao: str,
+        recurso_tipo: str | None,
+        recurso_id: str | None,
+    ) -> bool:
+        token = (self._internal_token or settings.internal_audit_token).strip()
+        if not token:
+            logger.debug(
+                "Auditoria HTTP desabilitada (INTERNAL_AUDIT_TOKEN vazio): acao=%s recurso=%s",
+                acao,
+                recurso_id,
+            )
+            return False
+
+        headers = {
+            "Content-Type": "application/json",
+            "X-Internal-Audit-Token": token,
+        }
+        if payload["correlation_id"]:
+            headers["X-Correlation-ID"] = str(payload["correlation_id"])
+        if payload["request_id"]:
+            headers["X-Request-ID"] = str(payload["request_id"])
+
+        client = self._obter_http_client()
+        resp = await client.post(
+            f"{self._base_url}/audit/events",
+            json=payload,
+            headers=headers,
+            timeout=self._timeout,
+        )
+        if 200 <= resp.status_code < 300:
+            logger.info(
+                "Evento de auditoria registrado via HTTP: acao=%s recurso=%s:%s",
+                acao,
+                recurso_tipo or "-",
+                recurso_id or "-",
+            )
+            return True
+        logger.warning(
+            "Coletor de auditoria respondeu HTTP %s (acao=%s recurso=%s:%s payload=%s)",
+            resp.status_code,
+            acao,
+            recurso_tipo or "-",
+            recurso_id or "-",
+            payload["detalhes"],
+        )
+        return False
+
     async def registrar_evento(
         self,
         *,
@@ -157,12 +367,13 @@ class AuditClient:
         ip_origem: str | None = None,
         sucesso: bool = True,
     ) -> bool:
-        """Envia o evento ao `servico-autenticacao` (fail-open: nunca propaga exceção)."""
+        """Publica o evento na fila SQS de auditoria (ou fallback HTTP `/audit/events`, fail-open)."""
         try:
+            usar_sqs = self.sqs_configurado
             token = (self._internal_token or settings.internal_audit_token).strip()
-            if not token:
+            if not usar_sqs and not token:
                 logger.debug(
-                    "Auditoria interna desabilitada (INTERNAL_AUDIT_TOKEN vazio): acao=%s recurso=%s",
+                    "Auditoria interna desabilitada (SQS inativo e INTERNAL_AUDIT_TOKEN vazio): acao=%s recurso=%s",
                     acao,
                     recurso_id,
                 )
@@ -182,39 +393,36 @@ class AuditClient:
                 sucesso=sucesso,
             )
 
-            headers = {
-                "Content-Type": "application/json",
-                "X-Internal-Audit-Token": token,
-            }
-            if payload["correlation_id"]:
-                headers["X-Correlation-ID"] = str(payload["correlation_id"])
-            if payload["request_id"]:
-                headers["X-Request-ID"] = str(payload["request_id"])
+            if usar_sqs:
+                try:
+                    await asyncio.to_thread(self._publicar_sqs_sync, payload)
+                    logger.info(
+                        "Evento de auditoria publicado no SQS (%s): acao=%s recurso=%s:%s",
+                        self._sqs_queue_name,
+                        acao,
+                        recurso_tipo or "-",
+                        recurso_id or "-",
+                    )
+                    return True
+                except (BotoCoreError, ClientError, OSError, RuntimeError) as exc:
+                    self._sqs_queue_url = None
+                    logger.warning(
+                        "Falha ao publicar auditoria no SQS %s (acao=%s recurso=%s:%s): %s",
+                        self._sqs_queue_name,
+                        acao,
+                        recurso_tipo or "-",
+                        recurso_id or "-",
+                        exc,
+                    )
+                    if not token:
+                        return False
 
-            client = self._obter_http_client()
-            resp = await client.post(
-                f"{self._base_url}/audit/events",
-                json=payload,
-                headers=headers,
-                timeout=self._timeout,
+            return await self._enviar_fallback_http(
+                payload,
+                acao=acao,
+                recurso_tipo=recurso_tipo,
+                recurso_id=recurso_id,
             )
-            if 200 <= resp.status_code < 300:
-                logger.info(
-                    "Evento de auditoria registrado: acao=%s recurso=%s:%s",
-                    acao,
-                    recurso_tipo or "-",
-                    recurso_id or "-",
-                )
-                return True
-            logger.warning(
-                "Coletor de auditoria respondeu HTTP %s (acao=%s recurso=%s:%s payload=%s)",
-                resp.status_code,
-                acao,
-                recurso_tipo or "-",
-                recurso_id or "-",
-                payload["detalhes"],
-            )
-            return False
         except Exception as exc:  # noqa: BLE001 - auditoria é estritamente fail-open
             logger.warning(
                 "Falha ao enviar evento de auditoria (acao=%s recurso=%s:%s): %s",
@@ -226,12 +434,7 @@ class AuditClient:
             return False
 
     def agendar_evento(self, **kwargs: Any) -> bool:
-        """Agenda emissão em background sem bloquear a resposta HTTP da venda.
-
-        Aplica limite global de tarefas em voo no processo (`_tarefas_auditoria`
-        <= `_max_inflight`, pensado para a instância singleton de `get_audit_client()`)
-        para evitar crescimento ilimitado de memória sob sobrecarga (fail-open).
-        """
+        """Agenda emissão em background sem bloquear a resposta HTTP da venda."""
         try:
             if len(_tarefas_auditoria) >= self._max_inflight:
                 logger.warning(
