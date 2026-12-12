@@ -1,11 +1,11 @@
-"""Seed inicial idempotente: login mestre + duas barracas de demonstração.
+"""Seed inicial idempotente: loja demo + login mestre + duas barracas.
 
 Uso:
     python -m app.seed
 
-As senhas vêm de `SEED_ADMIN_SENHA` / `SEED_BARRACA_SENHA` (ver `.env.example`).
-Rodar de novo não altera senhas existentes: apenas cria o que falta, chaveado
-pelo `login` único.
+As senhas vêm de `SEED_ADMIN_SENHA` / `SEED_BARRACA_SENHA` / `SEED_LOJA_SENHA`
+(ver `.env.example`). Rodar de novo não altera senhas existentes: apenas cria o
+que falta, chaveado pelo `login` único.
 """
 
 from __future__ import annotations
@@ -19,8 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import AsyncSessionFactory, dispose_engine
-from app.models.entities import Barraca, Usuario
+from app.models.entities import Barraca, Loja, Usuario
 from app.security import hash_senha
+from app.tenancy import LOJA_PADRAO_ID, LOJA_PADRAO_NOME, LOJA_PADRAO_SLUG
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,22 @@ async def _por_login(sessao: AsyncSession, login: str) -> Usuario | None:
     return (
         await sessao.execute(select(Usuario).where(Usuario.login == login))
     ).scalar_one_or_none()
+
+
+async def _garantir_loja_padrao(sessao: AsyncSession) -> Loja:
+    """Cria a loja demo se ela não existir (idempotente por UUID fixo)."""
+    loja = await sessao.get(Loja, LOJA_PADRAO_ID)
+    if loja is None:
+        loja = Loja(
+            id=LOJA_PADRAO_ID,
+            nome=LOJA_PADRAO_NOME,
+            slug=LOJA_PADRAO_SLUG,
+            ativa=True,
+        )
+        sessao.add(loja)
+        await sessao.flush()
+        logger.info("Loja padrão %s criada", LOJA_PADRAO_SLUG)
+    return loja
 
 
 async def _alinhar_barraca_existente(
@@ -70,6 +87,7 @@ async def _alinhar_barraca_existente(
             nome=atual.nome,
             ativa=atual.ativa,
             criado_em=atual.criado_em,
+            loja_id=atual.loja_id or LOJA_PADRAO_ID,
         )
         sessao.add(destino)
         await sessao.flush()
@@ -88,6 +106,12 @@ async def _alinhar_barraca_existente(
 async def executar_seed(sessao: AsyncSession) -> list[str]:
     """Cria o que falta e devolve os logins criados nesta execução."""
     criados: list[str] = []
+    loja = await _garantir_loja_padrao(sessao)
+
+    # Bancos da v1 não conhecem `loja_id`; qualquer barraca sem loja entra na demo.
+    await sessao.execute(
+        update(Barraca).where(Barraca.loja_id.is_(None)).values(loja_id=loja.id)
+    )
 
     if await _por_login(sessao, settings.seed_admin_login) is None:
         sessao.add(
@@ -110,7 +134,11 @@ async def executar_seed(sessao: AsyncSession) -> list[str]:
             continue
 
         barraca_id = BARRACA_IDS_SEED.get(login)
-        barraca = Barraca(id=barraca_id, nome=nome, ativa=True) if barraca_id else Barraca(nome=nome, ativa=True)
+        barraca = (
+            Barraca(id=barraca_id, nome=nome, ativa=True, loja_id=loja.id)
+            if barraca_id
+            else Barraca(nome=nome, ativa=True, loja_id=loja.id)
+        )
         sessao.add(barraca)
         await sessao.flush()
 
@@ -126,6 +154,25 @@ async def executar_seed(sessao: AsyncSession) -> list[str]:
             )
         )
         criados.append(login)
+
+    operador_loja = await _por_login(sessao, settings.seed_loja_login)
+    if operador_loja is None:
+        sessao.add(
+            Usuario(
+                nome="Operador de Loja Demo",
+                login=settings.seed_loja_login,
+                senha_hash=hash_senha(settings.seed_loja_senha),
+                role="LOJA",
+                barraca_id=None,
+                loja_id=loja.id,
+                oauth_provider="local",
+                ativo=True,
+            )
+        )
+        criados.append(settings.seed_loja_login)
+    elif operador_loja.role == "LOJA" and operador_loja.loja_id is None:
+        # Credencial LOJA criada antes de a loja padrão existir.
+        operador_loja.loja_id = loja.id
 
     await sessao.commit()
     return criados
