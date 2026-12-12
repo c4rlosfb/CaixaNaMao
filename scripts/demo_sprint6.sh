@@ -9,9 +9,9 @@
 #   bash scripts/demo_sprint6.sh --dry-run
 #   bash scripts/demo_sprint6.sh --skip-failover
 #
-# Pré-requisito: stack rodando com o overlay de réplicas:
+# Pré-requisito: stack rodando com o overlay de réplicas (em dev local use --profile localstack):
 #   docker compose -f docker-compose.yml -f docker-compose.tls.yml \
-#                  -f docker-compose.replicas.yml up -d --build
+#                  -f docker-compose.replicas.yml --profile localstack up -d --build
 #
 # O script demonstra em um comando:
 #   1. Alternância do header `X-Instance-ID` entre réplicas em `/health`;

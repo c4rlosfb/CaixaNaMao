@@ -1,12 +1,17 @@
 # =============================================================================
 # Overlay de RÉPLICAS + Tuning AWS EC2 t3.micro (Sprint 6 — Issue #93)
 #
+# Uso local (com LocalStack para SQS):
 #   docker compose -f docker-compose.yml -f docker-compose.tls.yml \
-#                  -f docker-compose.replicas.yml up -d --build
+#                  -f docker-compose.replicas.yml --profile localstack up -d --build
 #
-# Em homologação na EC2 t3.micro (1 GB RAM + 2 GB Swap):
+# Em homologação na EC2 t3.micro (1 GB RAM + 2 GB Swap, usando AWS SQS real):
 #   docker compose -f docker-compose.yml -f docker-compose.homolog.yml \
 #                  -f docker-compose.tls.yml -f docker-compose.replicas.yml up -d --build
+#
+# Nota de topologia: este overlay é estritamente edge-only (todo tráfego entra
+# pela borda `edge-tls` :8080/:8443; os backends não publicam :8000/:8001 no
+# host, portanto não deve ser combinado com a topologia AWS API Gateway :8001).
 #
 # Objetivos:
 #   1. Subir réplicas parametrizáveis (default: 2) dos 4 microsserviços sem
