@@ -1,0 +1,136 @@
+name: CI — CaixaNaMão
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - servico-autenticacao
+          - servico-pedidos
+          - servico-estoque
+          - servico-notificacoes
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            ${{ matrix.service }}/requirements.txt
+            ${{ matrix.service }}/requirements-dev.txt
+
+      - name: Instalar dependências de desenvolvimento
+        working-directory: ${{ matrix.service }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Gerar stubs gRPC (servico-estoque)
+        if: matrix.service == 'servico-estoque'
+        run: |
+          bash scripts/gerar_stubs.sh
+          python -c "import sys; sys.path.insert(0, 'servico-estoque'); import estoque_pb2, estoque_pb2_grpc"
+
+      - name: Gerar stubs gRPC (servico-pedidos)
+        if: matrix.service == 'servico-pedidos'
+        run: |
+          mkdir -p servico-pedidos/app/clients
+          python -m grpc_tools.protoc \
+            -I shared-protos \
+            --python_out=servico-pedidos/app/clients \
+            --grpc_python_out=servico-pedidos/app/clients \
+            shared-protos/estoque.proto
+          sed -i 's|^import estoque_pb2 as estoque__pb2$|from app.clients import estoque_pb2 as estoque__pb2|' \
+            servico-pedidos/app/clients/estoque_pb2_grpc.py
+          python -c "import sys; sys.path.insert(0, 'servico-pedidos'); from app.clients import estoque_pb2, estoque_pb2_grpc"
+
+      - name: Lint (ruff)
+        working-directory: ${{ matrix.service }}
+        run: ruff check --config ../pyproject.toml app tests
+
+      - name: Testes unitários e de rotas (pytest)
+        working-directory: ${{ matrix.service }}
+        run: pytest -q
+
+  pwa:
+    name: Frontend PWA (JS & Manifest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validar sintaxe ES Modules (frontend-pwa/js/*.js)
+        run: |
+          set -euo pipefail
+          for arquivo in frontend-pwa/js/*.js; do
+            echo "Verificando $arquivo"
+            node --input-type=module --check < "$arquivo"
+          done
+
+      - name: Validar sintaxe do Service Worker e manifest.json
+        run: |
+          set -euo pipefail
+          node --check frontend-pwa/sw.js
+          node -e "JSON.parse(require('fs').readFileSync('frontend-pwa/manifest.json', 'utf8'))"
+
+  infra:
+    name: Infra (Shell Scripts & Docker Compose)
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci-postgres-password
+      POSTGRES_DB: postgres
+      JWT_SECRET: ci-jwt-secret-apenas-para-validacao-compose
+      REPLICATION_PASSWORD: ci-replication-password
+      INTERNAL_AUDIT_TOKEN: ci-internal-audit-token
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validar sintaxe de scripts shell (bash -n)
+        run: |
+          set -euo pipefail
+          encontrados=0
+          while IFS= read -r -d '' script; do
+            encontrados=$((encontrados + 1))
+            echo "bash -n $script"
+            bash -n "$script"
+          done < <(find scripts infra -type f -name '*.sh' -print0 | sort -z)
+          echo "Total de scripts validados: $encontrados"
+          test "$encontrados" -gt 0
+
+      - name: Validar sintaxe Docker Compose (overlays)
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.homolog.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.tls.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.homolog.yml -f docker-compose.tls.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml config -q
+          if [ -f docker-compose.replicas.yml ]; then
+            echo "Validando overlay docker-compose.replicas.yml"
+            docker compose -f docker-compose.yml -f docker-compose.tls.yml -f docker-compose.replicas.yml config -q
+            docker compose -f docker-compose.yml -f docker-compose.homolog.yml -f docker-compose.tls.yml -f docker-compose.replicas.yml config -q
+          fi
