@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.demo import criar_router_demo
-from app.telemetry import CorrelationMiddleware
+from app.telemetry import CorrelationMiddleware, get_instance_id
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,11 @@ def criar_app_health(
 
     @app.get("/health", tags=["health"], summary="Liveness probe")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "servico": "servico-estoque"}
+        return {
+            "status": "ok",
+            "servico": "servico-estoque",
+            "instance_id": get_instance_id(),
+        }
 
     @app.get("/health/ready", tags=["health"], summary="Readiness probe")
     async def readiness(response: Response) -> dict[str, object]:
