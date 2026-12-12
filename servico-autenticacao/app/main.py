@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.db import dispose_engine
 from app.routers import admin, audit, auth, oauth
-from app.telemetry import CorrelationMiddleware, configurar_logging
+from app.telemetry import CorrelationMiddleware, configurar_logging, get_instance_id
 
 configurar_logging(settings.log_level)
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ app.add_middleware(
         "X-Request-ID",
         "X-Terminal-ID",
     ],
-    expose_headers=["X-Correlation-ID", "X-Request-ID"],
+    expose_headers=["X-Correlation-ID", "X-Request-ID", "X-Instance-ID"],
 )
 
 app.include_router(auth.router)
@@ -63,4 +63,8 @@ app.include_router(audit.router)
 
 @app.get("/health", tags=["health"], summary="Health check")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "servico-autenticacao"}
+    return {
+        "status": "ok",
+        "service": "servico-autenticacao",
+        "instance_id": get_instance_id(),
+    }

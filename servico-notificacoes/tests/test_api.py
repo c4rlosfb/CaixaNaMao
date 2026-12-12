@@ -52,7 +52,9 @@ async def test_health_metricas_e_filtros_de_notificacoes() -> None:
         r_health = await ac.get("/health", headers={"X-Correlation-ID": req_corr})
         assert r_health.status_code == 200
         assert r_health.headers["x-correlation-id"] == req_corr
+        assert r_health.headers["x-instance-id"]
         assert r_health.json()["service"] == "servico-notificacoes"
+        assert r_health.json()["instance_id"] == r_health.headers["x-instance-id"]
         assert r_health.json()["status"] == "ok"
         assert r_health.json()["redis_disponivel"] is True
 
@@ -112,3 +114,95 @@ async def test_webhook_channel_propaga_headers_e_falha_em_503() -> None:
         capturado["falhar"] = True
         with pytest.raises(httpx.HTTPStatusError):
             await canal.enviar(notif)
+
+
+async def test_historico_consolidado_entre_replicas_via_redis_e_fallback() -> None:
+    """Issue #92: duas réplicas consolidam notificações em `notif:historico` no Redis (+ fallback)."""
+    import fakeredis.aioredis
+    from redis.exceptions import RedisError
+
+    redis_compartilhado = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    hist_replica_a = HistoricoNotificacoes(max_itens=3, redis_client=redis_compartilhado)
+    hist_replica_b = HistoricoNotificacoes(max_itens=3, redis_client=redis_compartilhado)
+
+    proc_a = EventProcessor(
+        idempotency=InMemoryIdempotencyStore(),
+        channels=[StructuredLogChannel(hist_replica_a)],
+        limiar_estoque_baixo=3,
+    )
+    proc_b = EventProcessor(
+        idempotency=InMemoryIdempotencyStore(),
+        channels=[StructuredLogChannel(hist_replica_b)],
+        limiar_estoque_baixo=3,
+    )
+
+    corr_a = str(uuid.uuid4())
+    corr_b = str(uuid.uuid4())
+    await proc_a.processar_mensagem(
+        fila="caixanamao-pedidos-criados",
+        mensagem_sqs=montar_msg_pedido_criado(correlation_id=corr_a),
+    )
+    await proc_b.processar_mensagem(
+        fila="caixanamao-estoque-atualizado",
+        mensagem_sqs=montar_msg_estoque_atualizado(
+            correlation_id=corr_b, quantidade_disponivel=0
+        ),
+    )
+
+    # Réplica A enxerga as notificações de ambas as réplicas via GET /notificacoes
+    app_a = criar_app(
+        runtime=RuntimeNotificacoes(
+            historico=hist_replica_a,
+            idempotency=InMemoryIdempotencyStore(),
+            processor=proc_a,
+            worker=None,
+        )
+    )
+    async with AsyncClient(transport=ASGITransport(app=app_a), base_url="http://testserver") as ac:
+        resp = await ac.get("/notificacoes")
+        assert resp.status_code == 200
+        dados = resp.json()
+        assert dados["total"] == 2
+        corrs = {item["correlation_id"] for item in dados["itens"]}
+        assert corrs == {corr_a, corr_b}
+
+    # LTRIM limita a lista no Redis a max_itens (3)
+    for _ in range(3):
+        await proc_b.processar_mensagem(
+            fila="caixanamao-pedidos-criados",
+            mensagem_sqs=montar_msg_pedido_criado(),
+        )
+    assert await redis_compartilhado.llen("notif:historico") == 3
+
+    # Fallback em memória quando o Redis falha
+    class _RedisIndisponivel:
+        async def lpush(self, *_args, **_kwargs):
+            raise RedisError("redis down")
+
+        async def ltrim(self, *_args, **_kwargs):
+            raise RedisError("redis down")
+
+        async def lrange(self, *_args, **_kwargs):
+            raise RedisError("redis down")
+
+        async def llen(self, *_args, **_kwargs):
+            raise RedisError("redis down")
+
+    hist_fallback = HistoricoNotificacoes(max_itens=10, redis_client=_RedisIndisponivel())
+    notif_local = Notificacao(
+        event_id=str(uuid.uuid4()),
+        fila_origem="caixanamao-pedidos-criados",
+        tipo=TipoNotificacao.CONFIRMACAO_PEDIDO,
+        severidade=SeveridadeNotificacao.INFO,
+        titulo="Fallback",
+        mensagem="Gravado em memória",
+        correlation_id=str(uuid.uuid4()),
+        request_id=str(uuid.uuid4()),
+    )
+    await hist_fallback.registrar_async(notif_local)
+    itens_fb = await hist_fallback.listar_async()
+    assert len(itens_fb) == 1
+    assert itens_fb[0].event_id == notif_local.event_id
+    assert await hist_fallback.total_async() == 1
+    await redis_compartilhado.aclose()
+

@@ -44,6 +44,18 @@ FALHAS_DE_TRANSPORTE = frozenset(
     {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED}
 )
 
+GRPC_CHANNEL_OPTIONS: list[tuple[str, object]] = [
+    ("grpc.lb_policy_name", "round_robin"),
+]
+
+
+def _montar_target_grpc(host: str, port: int) -> str:
+    """Formata o target gRPC com esquema `dns:///` para balanceamento round_robin entre réplicas."""
+    host_limpo = host.strip()
+    if "://" in host_limpo or host_limpo.startswith(("ipv4:", "ipv6:", "unix:")):
+        return host_limpo
+    return f"dns:///{host_limpo}:{port}"
+
 
 class StatusReserva(str, Enum):
     CONFIRMADO = "CONFIRMADO"
@@ -162,8 +174,14 @@ class EstoqueClient:
     """Wrapper sobre o stub gRPC do EstoqueService."""
 
     def __init__(self, breaker: CircuitBreaker | None = None) -> None:
-        target = f"{settings.estoque_grpc_host}:{settings.estoque_grpc_port}"
-        self._channel = grpc.aio.insecure_channel(target)
+        self._target = _montar_target_grpc(
+            settings.estoque_grpc_host,
+            settings.estoque_grpc_port,
+        )
+        self._channel = grpc.aio.insecure_channel(
+            self._target,
+            options=GRPC_CHANNEL_OPTIONS,
+        )
         # Um circuito por destino: falha de transporte em qualquer RPC conta para
         # o mesmo servico-estoque (issue #16).
         self._breaker = breaker or CircuitBreaker(
@@ -184,6 +202,11 @@ class EstoqueClient:
             )
             self._stub = None
             self._available = False
+
+    @property
+    def target(self) -> str:
+        """Target gRPC configurado no canal (ex.: `dns:///servico-estoque:50051`)."""
+        return self._target
 
     @property
     def disponivel(self) -> bool:
