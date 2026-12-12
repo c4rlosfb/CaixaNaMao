@@ -36,6 +36,16 @@ class Settings(BaseSettings):
     aws_secret_access_key: str | None = None
     aws_session_token: str | None = None
     sqs_queue_pedidos: str = "caixanamao-pedidos-criados"
+    sqs_queue_comandos_pedidos: str = "caixanamao-comandos-pedidos"
+    sqs_queue_auditoria: str = "caixanamao-auditoria-eventos"
+    sqs_auditoria_habilitado: bool | None = None
+    sqs_comandos_worker_habilitado: bool = True
+    sqs_comandos_wait_time_seconds: int = 10
+    sqs_comandos_max_messages: int = 10
+    sqs_comandos_visibility_timeout: int = 30
+    sqs_auto_create_queues: bool = True
+    sse_timeout_segundos: float = 30.0
+    sse_poll_interval_segundos: float = 0.25
 
     # --- Circuit Breaker do caminho Pedidos -> Estoque (issue #16) ---
     # Depois de N falhas de transporte consecutivas o circuito abre e as chamadas

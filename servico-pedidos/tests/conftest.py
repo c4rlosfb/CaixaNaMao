@@ -227,9 +227,10 @@ def mock_estoque_insuficiente() -> EstoqueClient:
 
 @pytest.fixture
 def mock_sqs() -> SQSClient:
-    """Publisher SQS síncrono (fire-and-forget), como em produção."""
+    """Publisher SQS síncrono (fire-and-forget e fila de comandos), como em produção."""
     mock = MagicMock(spec=SQSClient)
     mock.publish_pedido_criado = MagicMock(return_value=True)
+    mock.publish_comando_pedido = MagicMock(return_value=True)
     return mock
 
 

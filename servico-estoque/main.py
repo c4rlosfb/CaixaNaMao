@@ -20,6 +20,7 @@ import signal
 import uvicorn
 from redis.asyncio import Redis
 
+from app.clients.audit_client import get_audit_client
 from app.clients.event_publisher import criar_event_publisher
 from app.config import alvo_banco_sanitizado, settings
 from app.db import SessionFactory, engine
@@ -100,6 +101,7 @@ async def _executar() -> None:
     await asyncio.gather(tarefa_health, return_exceptions=True)
     tarefa_parada.cancel()
     await estoque_grpc.servidor.stop(grace=5)
+    await get_audit_client().close()
     await redis.aclose()
     # Fecha o pool do SQLAlchemy (sem isso as conexões ficam até o processo morrer).
     await engine.dispose()

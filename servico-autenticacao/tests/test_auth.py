@@ -298,6 +298,8 @@ async def test_preflight_cors_aceita_headers_do_pwa_e_idempotencia(client: Async
 
 
 async def test_headers_de_correlacao_sao_devolvidos(client: AsyncClient) -> None:
+    import socket
+
     corr = "11111111-1111-4111-8111-111111111111"
     req = "22222222-2222-4222-8222-222222222222"
     resposta = await client.get("/health", headers={"X-Correlation-ID": corr, "X-Request-ID": req})
@@ -305,6 +307,8 @@ async def test_headers_de_correlacao_sao_devolvidos(client: AsyncClient) -> None
     assert resposta.status_code == 200
     assert resposta.headers["x-correlation-id"] == corr
     assert resposta.headers["x-request-id"] == req
+    assert resposta.headers["x-instance-id"] == socket.gethostname()
+    assert resposta.json()["instance_id"] == socket.gethostname()
 
 
 async def test_login_usa_cors_configurado_por_env(client: AsyncClient, dados: dict) -> None:
