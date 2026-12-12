@@ -100,12 +100,10 @@ services:
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
       DB_READ_POOL_SIZE: ${DB_READ_POOL_SIZE:-1}
       DATABASE_READ_URL: postgresql+asyncpg://pedidos_user:${PEDIDOS_DB_PASSWORD:-pedidos_pass}@postgres-replica:5432/pedidos_db
-      AWS_ENDPOINT_URL: ${SQS_HOMOLOG_ENDPOINT_URL:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     depends_on: !override
       postgres:
+        condition: service_healthy
+      postgres-replica:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -125,12 +123,6 @@ services:
       RUN_MIGRATIONS: "false"
       DB_POOL_SIZE: ${DB_POOL_SIZE:-2}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
-      DB_READ_POOL_SIZE: ${DB_READ_POOL_SIZE:-1}
-      DATABASE_READ_URL: postgresql+asyncpg://estoque_user:${ESTOQUE_DB_PASSWORD:-estoque_pass}@postgres-replica:5432/estoque_db
-      AWS_ENDPOINT_URL: ${SQS_HOMOLOG_ENDPOINT_URL:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     depends_on: !override
       postgres:
         condition: service_healthy
@@ -165,6 +157,8 @@ services:
     depends_on: !override
       postgres:
         condition: service_healthy
+      postgres-replica:
+        condition: service_healthy
       auth-migrate:
         condition: service_completed_successfully
 
@@ -184,11 +178,6 @@ services:
       - "8003"
       - --workers
       - "1"
-    environment:
-      AWS_ENDPOINT_URL: ${SQS_HOMOLOG_ENDPOINT_URL:-}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     depends_on: !override
       redis:
         condition: service_healthy
