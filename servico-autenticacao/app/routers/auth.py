@@ -199,7 +199,7 @@ async def refresh(dados: RefreshRequest, sessao: SessaoDep, request: Request) ->
         )
 
     try:
-        await _validar_acesso(usuario, sessao)
+        acesso = await _validar_acesso(usuario, sessao)
     except HTTPException as exc:
         await registrar_falha_login(
             sessao,
@@ -209,12 +209,18 @@ async def refresh(dados: RefreshRequest, sessao: SessaoDep, request: Request) ->
         )
         raise
 
+    if isinstance(acesso, Loja):
+        loja_id_refresh = acesso.id
+    elif isinstance(acesso, Barraca):
+        loja_id_refresh = acesso.loja_id
+    else:
+        loja_id_refresh = None
     access_token, expires_in = criar_access_token(usuario, auth_method=_auth_method(usuario))
     await registrar_auditoria(
         sessao,
         acao="REFRESH_TOKEN",
         usuario=usuario,
-        loja_id=usuario.loja_id,
+        loja_id=loja_id_refresh,
         recurso_tipo="usuario",
         recurso_id=str(usuario.id),
         detalhes={"auth_method": _auth_method(usuario)},

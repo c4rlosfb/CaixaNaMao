@@ -9,7 +9,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.models.entities import Barraca, Usuario
+from app.models.entities import AuditLog, Barraca, Usuario
 from app.security import hash_senha
 from app.tenancy import LOJA_PADRAO_ID
 from tests.conftest import SENHA_ADMIN, SENHA_BARRACA, autorizacao, fazer_login
@@ -433,6 +433,9 @@ async def test_loja_nao_le_auditoria_de_outra_loja(
     assert filtrada.status_code == 200
     acoes_filtradas = {item["acao"] for item in filtrada.json()["itens"]}
     assert "EVENTO_ESCRITORIO_B" in acoes_filtradas
+    # Eventos das barracas da loja (gravados sem loja_id pelos serviços) entram
+    # no filtro do ADMIN, igual ao escopo do papel LOJA.
+    assert "EVENTO_LOJA_B" in acoes_filtradas
     assert "EVENTO_LOJA_A" not in acoes_filtradas
 
 
@@ -546,6 +549,31 @@ async def test_barraca_de_loja_inativa_nao_autentica(
         "/auth/login", json={"login": "barracay1", "senha": "senha-y1-123"}
     )
     assert novo_login.status_code == 200
+
+
+async def test_refresh_token_registra_loja_id_da_barraca(
+    client: AsyncClient, session_factory, dados: dict
+) -> None:
+    """REFRESH_TOKEN de operador BARRACA grava a loja derivada da barraca (não None)."""
+    login = await fazer_login(client, "barraca01", SENHA_BARRACA)
+    resposta = await client.post(
+        "/auth/refresh", json={"refresh_token": login["refresh_token"]}
+    )
+    assert resposta.status_code == 200
+
+    async with session_factory() as sessao:
+        evento = (
+            await sessao.execute(
+                select(AuditLog)
+                .where(AuditLog.acao == "REFRESH_TOKEN")
+                .order_by(AuditLog.criado_em.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+
+    assert evento is not None
+    assert evento.loja_id == LOJA_PADRAO_ID
+    assert evento.barraca_id == dados["barraca01_id"]
 
 
 async def test_barracas_sem_loja_nao_existem_no_modelo(

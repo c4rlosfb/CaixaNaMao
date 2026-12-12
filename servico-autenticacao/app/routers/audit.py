@@ -188,7 +188,15 @@ async def listar_acoes(
         if barraca_id is not None:
             filtros.append(AuditLog.barraca_id == barraca_id)
         if loja_id is not None:
-            filtros.append(AuditLog.loja_id == loja_id)
+            # O filtro por loja também inclui eventos das barracas dela: os
+            # serviços de pedidos/estoque gravam barraca_id sem loja_id.
+            barracas_da_loja = select(Barraca.id).where(Barraca.loja_id == loja_id)
+            filtros.append(
+                or_(
+                    AuditLog.loja_id == loja_id,
+                    AuditLog.barraca_id.in_(barracas_da_loja),
+                )
+            )
 
     if usuario_id is not None:
         filtros.append(AuditLog.usuario_id == usuario_id)
