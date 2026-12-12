@@ -12,6 +12,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auditoria import registrar_auditoria
@@ -102,20 +103,28 @@ async def criar_barraca(
         )
 
     barraca = Barraca(nome=dados.nome, ativa=True, loja_id=loja.loja_id)
-    sessao.add(barraca)
-    await sessao.flush()
+    try:
+        sessao.add(barraca)
+        await sessao.flush()
 
-    usuario = Usuario(
-        nome=dados.nome,
-        login=dados.login,
-        senha_hash=hash_senha(dados.senha),
-        role="BARRACA",
-        barraca_id=barraca.id,
-        oauth_provider="local",
-        ativo=True,
-    )
-    sessao.add(usuario)
-    await sessao.flush()
+        usuario = Usuario(
+            nome=dados.nome,
+            login=dados.login,
+            senha_hash=hash_senha(dados.senha),
+            role="BARRACA",
+            barraca_id=barraca.id,
+            oauth_provider="local",
+            ativo=True,
+        )
+        sessao.add(usuario)
+        await sessao.flush()
+    except IntegrityError as exc:
+        # Corrida check-then-insert entre réplicas: o login único decide.
+        await sessao.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Login já utilizado por outra credencial",
+        ) from exc
 
     await registrar_auditoria(
         sessao,

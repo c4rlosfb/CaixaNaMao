@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -122,6 +123,72 @@ async def test_admin_cria_lista_e_atualiza_lojas(client: AsyncClient, dados: dic
         f"/auth/admin/lojas/{criada['id']}", headers=headers, json={}
     )
     assert vazia.status_code == 422
+
+
+async def test_corrida_criar_loja_com_mesmo_slug_responde_409(
+    client: AsyncClient, dados: dict
+) -> None:
+    """Duas réplicas criando o mesmo slug ao mesmo tempo: 201 + 409 (nunca 500)."""
+    headers = await _headers_admin(client)
+    payload = {"nome": "Loja Corrida", "slug": "loja-corrida"}
+
+    r1, r2 = await asyncio.gather(
+        client.post("/auth/admin/lojas", headers=headers, json=payload),
+        client.post("/auth/admin/lojas", headers=headers, json=payload),
+    )
+
+    assert sorted([r1.status_code, r2.status_code]) == [201, 409], (r1.text, r2.text)
+    conflito = r1 if r1.status_code == 409 else r2
+    assert "Slug" in conflito.json()["detail"]
+
+
+async def test_corrida_criar_barraca_com_mesmo_login_responde_409(
+    client: AsyncClient, dados: dict
+) -> None:
+    """Duas réplicas criando o mesmo login (ADMIN): 201 + 409 (nunca 500)."""
+    headers = await _headers_admin(client)
+    payload = {
+        "nome": "Barraca Corrida",
+        "login": "barracacorrida",
+        "senha": "senha-corrida-123",
+    }
+
+    r1, r2 = await asyncio.gather(
+        client.post("/auth/admin/barracas", headers=headers, json=payload),
+        client.post("/auth/admin/barracas", headers=headers, json=payload),
+    )
+
+    assert sorted([r1.status_code, r2.status_code]) == [201, 409], (r1.text, r2.text)
+    conflito = r1 if r1.status_code == 409 else r2
+    assert "Login" in conflito.json()["detail"]
+
+
+async def test_corrida_criar_barraca_por_loja_com_mesmo_login_responde_409(
+    client: AsyncClient, session_factory, dados: dict
+) -> None:
+    """Mesma corrida no endpoint do papel LOJA: 201 + 409 (nunca 500)."""
+    admin = await _headers_admin(client)
+    loja = await _criar_loja(client, admin, slug="loja-corrida", nome="Loja Corrida")
+    await _criar_operador_loja(
+        session_factory, loja_id=uuid.UUID(loja["id"]), login="lojacorrida"
+    )
+    headers = autorizacao(
+        (await fazer_login(client, "lojacorrida", SENHA_LOJA))["access_token"]
+    )
+    payload = {
+        "nome": "Barraca Corrida",
+        "login": "barracacorrida",
+        "senha": "senha-corrida-123",
+    }
+
+    r1, r2 = await asyncio.gather(
+        client.post("/auth/loja/barracas", headers=headers, json=payload),
+        client.post("/auth/loja/barracas", headers=headers, json=payload),
+    )
+
+    assert sorted([r1.status_code, r2.status_code]) == [201, 409], (r1.text, r2.text)
+    conflito = r1 if r1.status_code == 409 else r2
+    assert "Login" in conflito.json()["detail"]
 
 
 async def test_rotas_de_loja_isoladas_por_papel(

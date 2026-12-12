@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auditoria import registrar_auditoria
@@ -112,8 +113,16 @@ async def criar_loja(
         )
 
     loja = Loja(nome=dados.nome, slug=dados.slug, ativa=dados.ativa)
-    sessao.add(loja)
-    await sessao.flush()
+    try:
+        sessao.add(loja)
+        await sessao.flush()
+    except IntegrityError as exc:
+        # Corrida check-then-insert entre réplicas: o slug único decide.
+        await sessao.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Slug já utilizado por outra loja",
+        ) from exc
 
     await registrar_auditoria(
         sessao,
@@ -223,20 +232,28 @@ async def criar_barraca(
     loja = await _loja_de_destino(sessao, dados.loja_id)
 
     barraca = Barraca(nome=dados.nome, ativa=True, loja_id=loja.id)
-    sessao.add(barraca)
-    await sessao.flush()
+    try:
+        sessao.add(barraca)
+        await sessao.flush()
 
-    usuario = Usuario(
-        nome=dados.nome,
-        login=dados.login,
-        senha_hash=hash_senha(dados.senha),
-        role="BARRACA",
-        barraca_id=barraca.id,
-        oauth_provider="local",
-        ativo=True,
-    )
-    sessao.add(usuario)
-    await sessao.flush()
+        usuario = Usuario(
+            nome=dados.nome,
+            login=dados.login,
+            senha_hash=hash_senha(dados.senha),
+            role="BARRACA",
+            barraca_id=barraca.id,
+            oauth_provider="local",
+            ativo=True,
+        )
+        sessao.add(usuario)
+        await sessao.flush()
+    except IntegrityError as exc:
+        # Corrida check-then-insert entre réplicas: o login único decide.
+        await sessao.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Login já utilizado por outra credencial",
+        ) from exc
 
     await registrar_auditoria(
         sessao,
