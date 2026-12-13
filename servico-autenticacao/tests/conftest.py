@@ -32,8 +32,9 @@ from app.config import settings  # noqa: E402
 from app.deps import get_sessao  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
-from app.models.entities import Barraca, Usuario  # noqa: E402
+from app.models.entities import Barraca, Loja, Usuario  # noqa: E402
 from app.security import hash_senha  # noqa: E402
+from app.tenancy import LOJA_PADRAO_ID, LOJA_PADRAO_NOME, LOJA_PADRAO_SLUG  # noqa: E402
 from app.utils import utcnow  # noqa: E402
 
 TEST_JWT_SECRET = "secret-de-teste-nao-usar-em-producao"
@@ -134,8 +135,18 @@ async def client(session_factory) -> AsyncGenerator[AsyncClient, None]:
 
 @pytest_asyncio.fixture
 async def dados(session_factory) -> dict:
-    """Cenário base: admin, duas barracas ativas, uma inativa e um usuário inativo."""
+    """Cenário base: admin, duas barracas ativas, uma inativa e um usuário inativo.
+
+    Todas as barracas pertencem à loja padrão (hierarquia v2); as credenciais
+    LOJA são criadas pelos testes que exercitam o isolamento entre lojas.
+    """
     async with session_factory() as sessao:
+        loja = Loja(
+            id=LOJA_PADRAO_ID,
+            nome=LOJA_PADRAO_NOME,
+            slug=LOJA_PADRAO_SLUG,
+            ativa=True,
+        )
         admin = Usuario(
             nome="Login Mestre",
             login="admin",
@@ -144,10 +155,12 @@ async def dados(session_factory) -> dict:
             barraca_id=None,
             ativo=True,
         )
-        barraca01 = Barraca(nome="Barraca 01", ativa=True)
-        barraca02 = Barraca(nome="Barraca 02", ativa=True)
-        barraca_inativa = Barraca(nome="Barraca 03", ativa=False)
-        sessao.add_all([admin, barraca01, barraca02, barraca_inativa])
+        barraca01 = Barraca(nome="Barraca 01", ativa=True, loja_id=LOJA_PADRAO_ID)
+        barraca02 = Barraca(nome="Barraca 02", ativa=True, loja_id=LOJA_PADRAO_ID)
+        barraca_inativa = Barraca(
+            nome="Barraca 03", ativa=False, loja_id=LOJA_PADRAO_ID
+        )
+        sessao.add_all([loja, admin, barraca01, barraca02, barraca_inativa])
         await sessao.flush()
 
         user01 = Usuario(
@@ -187,6 +200,7 @@ async def dados(session_factory) -> dict:
 
         return {
             "admin_id": admin.id,
+            "loja_id": loja.id,
             "barraca01_id": barraca01.id,
             "barraca02_id": barraca02.id,
             "barraca_inativa_id": barraca_inativa.id,
@@ -205,8 +219,13 @@ def token_manual(claims: dict, *, secret: str = TEST_JWT_SECRET) -> str:
     return jwt.encode(claims, secret, algorithm="HS256")
 
 
-def claims_base(usuario_id: uuid.UUID, role: str, barraca_id: uuid.UUID | None = None) -> dict:
-    return {
+def claims_base(
+    usuario_id: uuid.UUID,
+    role: str,
+    barraca_id: uuid.UUID | None = None,
+    loja_id: uuid.UUID | None = None,
+) -> dict:
+    claims = {
         "sub": str(usuario_id),
         "role": role,
         "barraca_id": str(barraca_id) if barraca_id else None,
@@ -214,6 +233,9 @@ def claims_base(usuario_id: uuid.UUID, role: str, barraca_id: uuid.UUID | None =
         "exp": utcnow(),
         "jti": str(uuid.uuid4()),
     }
+    if loja_id is not None:
+        claims["loja_id"] = str(loja_id)
+    return claims
 
 
 async def fazer_login(client: AsyncClient, login: str, senha: str) -> dict:

@@ -15,7 +15,7 @@ from app import oauth
 from app.auditoria import registrar_auditoria, registrar_falha_login
 from app.config import settings
 from app.deps import get_sessao
-from app.models.entities import Barraca, OAuthState, Usuario
+from app.models.entities import Barraca, Loja, OAuthState, Usuario
 from app.oauth import (
     OAuthConfigError,
     OAuthProviderError,
@@ -62,7 +62,18 @@ async def _barraca_padrao_oauth(sessao: AsyncSession) -> Barraca:
     barraca: Barraca | None = None
     if configurada:
         try:
-            barraca = await sessao.get(Barraca, uuid.UUID(configurada))
+            # A barraca só serve se a loja dela estiver ativa (hierarquia v2).
+            barraca = (
+                await sessao.execute(
+                    select(Barraca)
+                    .join(Loja, Loja.id == Barraca.loja_id)
+                    .where(
+                        Barraca.id == uuid.UUID(configurada),
+                        Barraca.ativa.is_(True),
+                        Loja.ativa.is_(True),
+                    )
+                )
+            ).scalar_one_or_none()
         except (ValueError, AttributeError):
             logger.warning("OAUTH_DEFAULT_BARRACA_ID inválido; usando a primeira barraca ativa")
 
@@ -70,7 +81,8 @@ async def _barraca_padrao_oauth(sessao: AsyncSession) -> Barraca:
         barraca = (
             await sessao.execute(
                 select(Barraca)
-                .where(Barraca.ativa.is_(True))
+                .join(Loja, Loja.id == Barraca.loja_id)
+                .where(Barraca.ativa.is_(True), Loja.ativa.is_(True))
                 .order_by(Barraca.criado_em)
                 .limit(1)
             )
@@ -122,6 +134,12 @@ async def _upsert_usuario_oauth(
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="A barraca vinculada ao operador OAuth está inativa",
+                )
+            loja = await sessao.get(Loja, alvo.loja_id)
+            if loja is None or not loja.ativa:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="A loja da barraca vinculada ao operador OAuth está inativa",
                 )
             usuario.barraca_id = alvo.id
             barraca = alvo
@@ -319,11 +337,13 @@ async def callback_oauth(
 
     acesso, expires_in = criar_access_token(usuario, auth_method="oauth2")
     refresh_token = await emitir_refresh_token(sessao, usuario)
+    loja_da_barraca = await sessao.get(Loja, barraca.loja_id) if barraca is not None else None
     await registrar_auditoria(
         sessao,
         acao="LOGIN_OAUTH",
         usuario=usuario,
         oauth_provider=provider,
+        loja_id=usuario.loja_id or (barraca.loja_id if barraca is not None else None),
         recurso_tipo="usuario",
         recurso_id=str(usuario.id),
         detalhes={"auth_method": "oauth2", "provider": provider},
@@ -336,9 +356,11 @@ async def callback_oauth(
         expires_in=expires_in,
         role=usuario.role,  # type: ignore[arg-type]
         barraca_id=usuario.barraca_id,
+        loja_id=usuario.loja_id or (barraca.loja_id if barraca is not None else None),
         nome=usuario.nome,
         email=usuario.email,
         oauth_provider=provider,
         auth_method="oauth2",
         nome_barraca=barraca.nome if barraca is not None else await nome_barraca(sessao, usuario),
+        nome_loja=loja_da_barraca.nome if loja_da_barraca is not None else None,
     )

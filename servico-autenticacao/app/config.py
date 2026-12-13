@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     seed_admin_login: str = "admin"
     seed_admin_senha: str = "admin-demo-123"
     seed_barraca_senha: str = "barraca-demo-123"
+    seed_loja_login: str = "loja01"
+    seed_loja_senha: str = "loja-demo-123"
 
     # --- OAuth 2.0 / PKCE (Sprint 5 — issue #62) ---
     # `oauth_provider` é o provedor usado quando só as variáveis genéricas

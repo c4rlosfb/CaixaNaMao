@@ -14,11 +14,17 @@ import jwt
 import pytest
 from httpx import AsyncClient
 
-from app.clients.circuit_breaker import CircuitBreaker
-from app.clients.estoque_client import EstoqueClient, get_estoque_client
+from app.clients.circuit_breaker import CircuitBreaker, EstadoCircuito
+from app.clients.estoque_client import (
+    EstoqueClient,
+    ReestocarResult,
+    StatusReestoque,
+    get_estoque_client,
+)
 from app.config import settings
 from app.main import STATIC_DIR, app
 from app.schemas.produto import CATALOGO_PRODUTOS
+from app.telemetry import correlation_scope
 from tests.conftest import make_test_token
 
 pytestmark = pytest.mark.asyncio
@@ -281,67 +287,155 @@ async def test_estoque_client_consultar_item_cenarios(monkeypatch: pytest.Monkey
 
 
 # ---------------------------------------------------------------------------
-# POST /produtos/reestocar (Ação do botão de reestoque da UI)
+# POST /produtos/reestocar (Ação do botão de reestoque via gRPC — issue #91)
 # ---------------------------------------------------------------------------
 
 async def test_reestocar_produtos_desabilitado_por_padrao(
     client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sem a flag PERMITIR_REESTOQUE_DEMO, POST /produtos/reestocar deve responder 404."""
+    """Sem a flag PERMITIR_REESTOQUE_DEMO, POST /produtos/reestocar deve responder 404 sem chamar gRPC."""
     monkeypatch.setattr(settings, "permitir_reestoque_demo", False)
     response = await client.post("/produtos/reestocar")
     assert response.status_code == 404
+    mock_estoque_ok.reestocar.assert_not_awaited()
 
 
 async def test_reestocar_produtos_sucesso(
     client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verifica URL, método POST e resposta 200 quando PERMITIR_REESTOQUE_DEMO=True."""
-    import urllib.request
-
+    """Verifica que POST /produtos/reestocar aciona EstoqueClient.reestocar via gRPC e retorna 200."""
     monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
-    monkeypatch.setattr(settings, "estoque_http_url", "http://estoque-teste:8002/")
-
-    requisicao_capturada = {}
-    mock_resp = MagicMock()
-    mock_resp.read.return_value = b'{"status": "ok"}'
-    mock_resp.__enter__.return_value = mock_resp
-
-    def _fake_urlopen(req, timeout=5.0):
-        requisicao_capturada["url"] = req.full_url
-        requisicao_capturada["method"] = req.get_method()
-        return mock_resp
-
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
 
     response = await client.post("/produtos/reestocar")
     assert response.status_code == 200
-    assert response.json()["status"] == "ok"
-    assert requisicao_capturada == {
-        "url": "http://estoque-teste:8002/reestocar",
-        "method": "POST",
-    }
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["itens_restaurados"] == 6
+    mock_estoque_ok.reestocar.assert_awaited_once()
 
 
-async def test_reestocar_produtos_falha_sem_vazamento(
+async def test_reestocar_produtos_mapeia_conflito_e_indisponibilidade_sem_vazamento(
     client: AsyncClient,
+    mock_estoque_ok: EstoqueClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Erro interno no estoque responde 500 com mensagem genérica, sem expor host/socket."""
-    import urllib.request
-
+    """Mapeia ESTOQUE_BLOQUEADO (409), INDISPONIVEL (503) e ERRO (502) sem expor host/porta interna."""
     monkeypatch.setattr(settings, "permitir_reestoque_demo", True)
 
-    def _fail(req, timeout=5.0):
-        raise OSError("host=estoque-interno-secreto:8002 conexao recusada")
+    mock_estoque_ok.reestocar = AsyncMock(
+        return_value=ReestocarResult(
+            sucesso=False,
+            status=StatusReestoque.ESTOQUE_BLOQUEADO,
+            mensagem="lock:estoque:interno ocupado",
+        )
+    )
+    resp_409 = await client.post("/produtos/reestocar")
+    assert resp_409.status_code == 409
 
-    monkeypatch.setattr(urllib.request, "urlopen", _fail)
+    mock_estoque_ok.reestocar = AsyncMock(
+        return_value=ReestocarResult(
+            sucesso=False,
+            status=StatusReestoque.INDISPONIVEL,
+            mensagem="host=estoque-interno-secreto:50051 conexao recusada",
+        )
+    )
+    resp_503 = await client.post("/produtos/reestocar")
+    assert resp_503.status_code == 503
+    assert "Retry-After" in resp_503.headers
+    for vazamento in ("estoque-interno-secreto", "50051", "8002", "conexao recusada"):
+        assert vazamento not in resp_503.text
 
-    response = await client.post("/produtos/reestocar")
-    assert response.status_code == 500
-    for vazamento in ("estoque-interno-secreto", "8002", "conexao recusada"):
-        assert vazamento not in response.text
+    mock_estoque_ok.reestocar = AsyncMock(
+        return_value=ReestocarResult(
+            sucesso=False,
+            status=StatusReestoque.ERRO,
+            mensagem="host=estoque-interno-secreto:50051 erro interno",
+        )
+    )
+    resp_502 = await client.post("/produtos/reestocar")
+    assert resp_502.status_code == 502
+    for vazamento in ("estoque-interno-secreto", "50051", "8002", "erro interno"):
+        assert vazamento not in resp_502.text
+
+
+async def test_estoque_client_reestocar_circuit_breaker_e_metadados(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Valida Circuit Breaker e propagação de correlation_id/request_id em EstoqueClient.reestocar."""
+    fake_pb2 = SimpleNamespace(
+        ReestocarRequest=lambda request_uuid, barraca_id="": SimpleNamespace(
+            request_uuid=request_uuid,
+            barraca_id=barraca_id,
+        )
+    )
+    monkeypatch.setitem(sys.modules, "app.clients.estoque_pb2", fake_pb2)
+
+    cliente = EstoqueClient.__new__(EstoqueClient)
+    cliente._breaker = CircuitBreaker("estoque", falhas_limite=2, reset_segundos=60)
+
+    # 1. Stubs ausentes
+    cliente._available = False
+    cliente._stub = None
+    res_indisp = await cliente.reestocar()
+    assert res_indisp.sucesso is False
+    assert res_indisp.status == StatusReestoque.INDISPONIVEL
+
+    # 2. Sucesso com propagação de correlation_id e request_id nos metadados gRPC
+    cliente._available = True
+    stub_mock = MagicMock()
+    stub_mock.Reestocar = AsyncMock(
+        return_value=SimpleNamespace(
+            sucesso=True,
+            status="CONFIRMADO",
+            mensagem="Estoque restaurado com sucesso",
+            itens_restaurados=6,
+        )
+    )
+    cliente._stub = stub_mock
+
+    corr_esperado = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    req_esperado = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    with correlation_scope(correlation_id=corr_esperado, request_id=req_esperado):
+        res_ok = await cliente.reestocar()
+
+    assert res_ok.sucesso is True
+    assert res_ok.status == StatusReestoque.CONFIRMADO
+    assert res_ok.itens_restaurados == 6
+    _, kwargs_chamada = stub_mock.Reestocar.call_args
+    metadados = dict(kwargs_chamada["metadata"])
+    assert metadados["x-correlation-id"] == corr_esperado
+    assert metadados["x-request-id"] == req_esperado
+
+    # 3. Duas falhas de transporte abrem o Circuit Breaker e bloqueiam a 3ª chamada
+    class FakeRpcError(grpc.aio.AioRpcError):
+        def __init__(self, code: grpc.StatusCode, details: str = "unavailable") -> None:
+            super().__init__(
+                code=code,
+                initial_metadata=(),
+                trailing_metadata=(),
+                details=details,
+                debug_error_string="",
+            )
+
+        def code(self) -> grpc.StatusCode:
+            return self._code
+
+    stub_mock.Reestocar = AsyncMock(side_effect=FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+    r1 = await cliente.reestocar()
+    r2 = await cliente.reestocar()
+    assert r1.status == StatusReestoque.INDISPONIVEL
+    assert r2.status == StatusReestoque.INDISPONIVEL
+    assert cliente.circuito.estado == EstadoCircuito.ABERTO
+
+    stub_mock.Reestocar.reset_mock()
+    r3 = await cliente.reestocar()
+    assert r3.status == StatusReestoque.INDISPONIVEL
+    assert "circuito aberto" in r3.mensagem
+    stub_mock.Reestocar.assert_not_awaited()
+
 
 

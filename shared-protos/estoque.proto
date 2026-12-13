@@ -52,6 +52,9 @@ service EstoqueService {
 
   // Lista as cotas ativas da barraca (por terminal, ou todas as do tenant)
   rpc ListarCotasBarraca    (ListarCotasRequest)          returns (ListarCotasResponse);
+
+  // Restaura saldos padrão e limpa cotas de demonstração (protegido por PERMITIR_REESTOQUE_DEMO)
+  rpc Reestocar             (ReestocarRequest)            returns (ReestocarResponse);
 }
 
 // -----------------------------------------------------------------------------
@@ -198,4 +201,19 @@ message ListarCotasRequest {
 
 message ListarCotasResponse {
   repeated CotaTerminal cotas = 1;
+}
+
+// -----------------------------------------------------------------------------
+// Reestocar (reset controlado de demonstração — issue #91)
+// -----------------------------------------------------------------------------
+message ReestocarRequest {
+  string request_uuid = 1; // UUID único da requisição para correlação e lock distribuído
+  string barraca_id   = 2; // opcional: vazio = restaura todas as barracas do seed de demo
+}
+
+message ReestocarResponse {
+  bool   sucesso           = 1;
+  string status            = 2; // CONFIRMADO | ESTOQUE_BLOQUEADO | DESABILITADO
+  string mensagem          = 3;
+  int32  itens_restaurados = 4;
 }
