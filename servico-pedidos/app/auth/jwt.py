@@ -2,9 +2,9 @@
 
 Decisão de arquitetura: ADR-001 + ADR-008 + ADR-011 + docs/arquitetura.md §6.
 O segredo compartilhado é injetado via variável de ambiente JWT_SECRET.
-Extrai `sub`, `role` (ADMIN | BARRACA), `barraca_id` e as claims de identidade
-OAuth (`email`, `nome`, `oauth_provider`, `auth_method`) com retrocompatibilidade
-para tokens locais/legados.
+Extrai `sub`, `role` (ADMIN | LOJA | BARRACA), `barraca_id`, `loja_id` e as
+claims de identidade OAuth (`email`, `nome`, `oauth_provider`, `auth_method`)
+com retrocompatibilidade para tokens locais/legados.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from fastapi import HTTPException, status
 from app.config import settings
 from app.tenancy import BARRACA_PADRAO_ID
 
-ROLES_VALIDAS = frozenset({"ADMIN", "BARRACA"})
+ROLES_VALIDAS = frozenset({"ADMIN", "LOJA", "BARRACA"})
 OAUTH_PROVIDERS_VALIDOS = frozenset({"google", "github", "local"})
 AUTH_METHODS_VALIDOS = frozenset({"oauth2", "password"})
 
@@ -39,10 +39,23 @@ class TokenPayload:
             raise ValueError(f"Role inválida no token: {raw_role!r}")
 
         raw_barraca_id = kwargs.get("barraca_id")
+        raw_loja_id = kwargs.get("loja_id")
+        self.loja_id: uuid.UUID | None = (
+            uuid.UUID(str(raw_loja_id)) if raw_loja_id is not None else None
+        )
+
         if self.role == "ADMIN":
             self.barraca_id: uuid.UUID | None = (
                 uuid.UUID(str(raw_barraca_id)) if raw_barraca_id is not None else None
             )
+        elif self.role == "LOJA":
+            # Hierarquia v2 (issue #90): o operador LOJA não pertence a uma
+            # barraca; o escopo dele é a loja e é sempre obrigatório.
+            if raw_barraca_id is not None:
+                raise ValueError("Role LOJA não pode carregar 'barraca_id'")
+            if self.loja_id is None:
+                raise ValueError("Campo 'loja_id' obrigatório para role LOJA")
+            self.barraca_id = None
         elif raw_barraca_id is None:
             # Em produção/homologação (`permitir_dev_tokens=False`), `barraca_id` é
             # obrigatório para tokens BARRACA. O fallback para a barraca padrão só é
@@ -80,6 +93,10 @@ class TokenPayload:
     @property
     def is_admin(self) -> bool:
         return self.role == "ADMIN"
+
+    @property
+    def is_loja(self) -> bool:
+        return self.role == "LOJA"
 
     @property
     def actor_label(self) -> str:

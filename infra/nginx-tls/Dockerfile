@@ -15,6 +15,7 @@ ENV EDGE_HTTPS_PORT=443
 
 COPY nginx.conf /etc/nginx/templates/nginx.conf.template
 COPY proxy-params.conf /etc/nginx/snippets/proxy-params.conf
+COPY proxy-params-sse.conf /etc/nginx/snippets/proxy-params-sse.conf
 COPY 20-tls-cert.sh /docker-entrypoint.d/20-tls-cert.sh
 
 RUN chmod +x /docker-entrypoint.d/20-tls-cert.sh

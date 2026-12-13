@@ -12,12 +12,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import AsyncSessionFactory
-from app.models.entities import Barraca, Usuario
+from app.models.entities import Barraca, Loja, Usuario
 from app.security import decodificar_access_token
 
 _bearer = HTTPBearer(auto_error=False)
 
-ROLES_VALIDAS = frozenset({"ADMIN", "BARRACA"})
+ROLES_VALIDAS = frozenset({"ADMIN", "LOJA", "BARRACA"})
 
 
 def _nao_autorizado(detalhe: str) -> HTTPException:
@@ -87,6 +87,19 @@ async def get_current_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Acesso da barraca desativado",
             )
+        loja = await sessao.get(Loja, barraca.loja_id)
+        if loja is None or not loja.ativa:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Acesso da loja desativado",
+            )
+    elif usuario.role == "LOJA":
+        loja = await sessao.get(Loja, usuario.loja_id) if usuario.loja_id else None
+        if loja is None or not loja.ativa:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Acesso da loja desativado",
+            )
 
     return usuario
 
@@ -94,10 +107,26 @@ async def get_current_user(
 async def get_admin(
     usuario: Annotated[Usuario, Depends(get_current_user)],
 ) -> Usuario:
-    """Exige o login mestre: `role == 'ADMIN'` (403 para BARRACA)."""
+    """Exige o login mestre: `role == 'ADMIN'` (403 para BARRACA/LOJA)."""
     if usuario.role != "ADMIN":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Apenas o login mestre (ADMIN) pode acessar este recurso",
+        )
+    return usuario
+
+
+async def get_loja(
+    usuario: Annotated[Usuario, Depends(get_current_user)],
+) -> Usuario:
+    """Exige um operador `LOJA` (403 para ADMIN/BARRACA).
+
+    O `loja_id` usado para escopar toda consulta vem sempre do banco
+    (`usuario.loja_id`), nunca de query/body — é o que impede leitura cruzada.
+    """
+    if usuario.role != "LOJA" or usuario.loja_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acesso restrito ao operador de loja (LOJA)",
         )
     return usuario

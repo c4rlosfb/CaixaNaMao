@@ -23,18 +23,48 @@ from app.models.base import Base
 from app.utils import utcnow
 
 
+class Loja(Base):
+    """Nível intermediário da hierarquia v2 (ADMIN → LOJA → BARRACA).
+
+    A loja agrupa barracas e operadores: um usuário `LOJA` só enxerga as
+    barracas e a auditoria da própria loja (issue #90).
+    """
+
+    __tablename__ = "lojas"
+    __table_args__ = (Index("ux_lojas_slug", "slug", unique=True),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    nome: Mapped[str] = mapped_column(String(120), nullable=False)
+    # `unique` fica no índice nomeado acima para não emitir dois CREATE INDEX.
+    slug: Mapped[str] = mapped_column(String(80), nullable=False)
+    ativa: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    criado_em: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    barracas: Mapped[list["Barraca"]] = relationship("Barraca", back_populates="loja")
+    usuarios: Mapped[list["Usuario"]] = relationship("Usuario", back_populates="loja")
+
+
 class Barraca(Base):
     """Tenant do sistema: cada barraca tem um login compartilhado e seu estoque."""
 
     __tablename__ = "barracas"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    loja_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("lojas.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     nome: Mapped[str] = mapped_column(String(120), nullable=False)
     ativa: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     criado_em: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
 
+    loja: Mapped[Loja] = relationship("Loja", back_populates="barracas")
     usuarios: Mapped[list["Usuario"]] = relationship("Usuario", back_populates="barraca")
 
 
@@ -43,14 +73,15 @@ class Usuario(Base):
 
     __tablename__ = "usuarios"
     __table_args__ = (
-        CheckConstraint("role IN ('ADMIN', 'BARRACA')", name="ck_usuarios_role"),
+        CheckConstraint("role IN ('ADMIN', 'LOJA', 'BARRACA')", name="ck_usuarios_role"),
         CheckConstraint(
             "oauth_provider IN ('google', 'github', 'local')",
             name="ck_usuarios_oauth_provider",
         ),
         CheckConstraint(
             "(role = 'BARRACA' AND barraca_id IS NOT NULL) "
-            "OR (role = 'ADMIN' AND barraca_id IS NULL)",
+            "OR (role = 'ADMIN' AND barraca_id IS NULL) "
+            "OR (role = 'LOJA' AND loja_id IS NOT NULL AND barraca_id IS NULL)",
             name="ck_usuarios_barraca_por_role",
         ),
         Index(
@@ -72,6 +103,13 @@ class Usuario(Base):
         nullable=True,
         index=True,
     )
+    # Operador `LOJA` (hierarquia v2): enxerga apenas a própria loja.
+    loja_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("lojas.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
     # Identidade OAuth: `local` para as credenciais de seed/demonstração.
     # `oauth_sub` é nulo em contas locais; o índice único composto permite
     # vários NULLs (comportamento de PostgreSQL e SQLite).
@@ -87,6 +125,7 @@ class Usuario(Base):
     )
 
     barraca: Mapped[Barraca | None] = relationship("Barraca", back_populates="usuarios")
+    loja: Mapped[Loja | None] = relationship("Loja", back_populates="usuarios")
 
 
 class RefreshToken(Base):
@@ -155,10 +194,11 @@ class AuditLog(Base):
             name="ck_audit_logs_oauth_provider",
         ),
         CheckConstraint(
-            "role IS NULL OR role IN ('ADMIN', 'BARRACA')",
+            "role IS NULL OR role IN ('ADMIN', 'LOJA', 'BARRACA')",
             name="ck_audit_logs_role",
         ),
         Index("ix_audit_logs_barraca_criado", "barraca_id", "criado_em"),
+        Index("ix_audit_logs_loja_criado", "loja_id", "criado_em"),
         Index("ix_audit_logs_usuario_criado", "usuario_id", "criado_em"),
         Index("ix_audit_logs_acao", "acao"),
         Index("ix_audit_logs_correlation_id", "correlation_id"),
@@ -178,6 +218,8 @@ class AuditLog(Base):
     oauth_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     role: Mapped[str | None] = mapped_column(String(10), nullable=True)
     barraca_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    # Dimensão de loja na trilha (hierarquia v2): nula em eventos v1.
+    loja_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     terminal_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     servico_origem: Mapped[str] = mapped_column(String(30), nullable=False)
     acao: Mapped[str] = mapped_column(String(60), nullable=False)

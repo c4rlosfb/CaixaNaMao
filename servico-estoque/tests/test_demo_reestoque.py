@@ -34,6 +34,8 @@ async def test_reestocar_desabilitado_por_padrao(
         resposta = await cliente.post("/reestocar")
 
     assert resposta.status_code == 404
+    rotas_http = {r.path for r in app.routes if hasattr(r, "methods")}
+    assert rotas_http == {"/health", "/health/ready"}
 
 
 async def test_reestocar_habilitado_restaura_saldos_e_preserva_lock_ativo(
@@ -68,6 +70,7 @@ async def test_reestocar_habilitado_restaura_saldos_e_preserva_lock_ativo(
 
     assert resposta.status_code == 200
     assert resposta.json()["status"] == "ok"
+    assert resposta.headers.get("deprecation") == "true"
 
     # Confirma restauração no banco
     async with session_factory() as session:
