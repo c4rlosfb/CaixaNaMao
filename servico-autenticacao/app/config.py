@@ -7,6 +7,7 @@ nada de sensível fica no default.
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,14 @@ class Settings(BaseSettings):
     )
     db_pool_size: int = 5
     db_max_overflow: int = 10
+    # Réplica de leitura opcional (issue #96). Vazio = usa o primário, que é o
+    # comportamento dos testes SQLite e do desenvolvimento sem réplica.
+    db_read_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("DATABASE_READ_URL", "DB_READ_URL"),
+    )
+    db_read_pool_size: int = 1
+    db_read_max_overflow: int = 1
 
     # --- JWT: emissão e validação local HS256 (ADR-001/ADR-008) ---
     jwt_secret: str = "dev-secret-troque-em-producao"
@@ -78,6 +87,22 @@ class Settings(BaseSettings):
     # Token compartilhado entre os microsserviços e o endpoint interno
     # POST /audit/events. Vazio = endpoint recusa toda chamada (fail closed).
     internal_audit_token: str = ""
+
+    # --- Consumidor SQS de auditoria (issue #96) ---
+    # A fila é provisionada por infra/localstack/init-sqs.sh e
+    # scripts/configurar_sqs.sh; o worker só inicia quando há SQS configurado.
+    aws_endpoint_url: str | None = None
+    aws_default_region: str = "us-east-1"
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    aws_session_token: str | None = None
+    sqs_queue_auditoria: str = "caixanamao-auditoria-eventos"
+    sqs_auditoria_worker_habilitado: bool = True
+    sqs_auditoria_wait_time_seconds: int = 10
+    sqs_auditoria_max_messages: int = 10
+    # 120s evita reentrega enquanto a sessão grava no banco sob carga.
+    sqs_auditoria_visibility_timeout: int = 120
+    sqs_auto_create_queues: bool = True
 
     # --- Observabilidade ---
     log_level: str = "INFO"

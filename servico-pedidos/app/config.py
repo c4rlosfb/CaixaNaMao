@@ -7,6 +7,7 @@ as variáveis). Em produção, nada de sensível fica no default.
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +20,13 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://pedidos_user:pedidos_pass@localhost:5432/pedidos_db"
     db_pool_size: int = 10
     db_max_overflow: int = 20
+    # Réplica de leitura opcional (issue #96). Vazio = usa o primário.
+    db_read_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("DATABASE_READ_URL", "DB_READ_URL"),
+    )
+    db_read_pool_size: int = 1
+    db_read_max_overflow: int = 1
 
     # --- JWT: validação local HS256 (ADR-001) ---
     jwt_secret: str = "dev-secret-troque-em-producao"

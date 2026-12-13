@@ -38,6 +38,7 @@ from app.clients.estoque_client import (
 )
 from app.clients.sqs_client import SQSClient, get_sqs_client
 from app.config import settings
+from app.db import get_read_db
 from app.dependencies import get_db
 from app.main import app
 from app.models.base import Base
@@ -320,6 +321,9 @@ def _configurar_overrides(
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
+    # GET /pedidos usa a sessão de leitura (#96); no harness SQLite ela é o
+    # mesmo banco de teste, sem réplica física.
+    app.dependency_overrides[get_read_db] = _override_get_db
     app.dependency_overrides[get_estoque_client] = lambda: estoque
     app.dependency_overrides[get_sqs_client] = lambda: sqs
     if audit is not None:
