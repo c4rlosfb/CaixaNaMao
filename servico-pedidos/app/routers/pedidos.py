@@ -18,7 +18,7 @@ from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.clients.sqs_client import SQSClient, get_sqs_client
 from app.config import settings
-from app.db import AsyncSessionFactory
+from app.db import AsyncSessionFactory, get_read_db
 from app.dependencies import get_current_user, get_db, get_optional_user, require_barraca
 from app.schemas.cota import SincronizarOfflineRequest, SincronizarOfflineResponse
 from app.schemas.pedido import (
@@ -36,6 +36,7 @@ router = APIRouter(prefix="/pedidos", tags=["pedidos"])
 # Dependências declaradas com `Annotated` (idioma atual do FastAPI): sem chamada de
 # função em default de parâmetro e com a assinatura mais legível.
 SessaoDep = Annotated[AsyncSession, Depends(get_db)]
+SessaoLeituraDep = Annotated[AsyncSession, Depends(get_read_db)]
 UsuarioDep = Annotated[TokenPayload, Depends(get_current_user)]
 BarracaDep = Annotated[TokenPayload, Depends(require_barraca)]
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
@@ -49,7 +50,15 @@ def _make_service(db: SessaoDep, estoque: EstoqueDep, sqs: SqsDep) -> PedidoServ
     return PedidoService(db=db, estoque=estoque, sqs=sqs)
 
 
+def _make_read_service(
+    db: SessaoLeituraDep, estoque: EstoqueDep, sqs: SqsDep
+) -> PedidoService:
+    """Serviço de leitura: listagens tolerantes a atraso vão para a réplica."""
+    return PedidoService(db=db, estoque=estoque, sqs=sqs)
+
+
 ServicoDep = Annotated[PedidoService, Depends(_make_service)]
+ServicoLeituraDep = Annotated[PedidoService, Depends(_make_read_service)]
 
 
 def _ip_cliente(request: Request) -> str | None:
@@ -406,7 +415,7 @@ async def get_pedido(
 )
 async def listar_pedidos(
     current_user: UsuarioDep,
-    service: ServicoDep,
+    service: ServicoLeituraDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> PedidoListResponse:

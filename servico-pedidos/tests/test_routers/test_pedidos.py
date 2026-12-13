@@ -175,6 +175,30 @@ async def test_listar_pedidos(client: AsyncClient) -> None:
 # PATCH /pedidos/{id}/cancelar
 # ---------------------------------------------------------------------------
 
+async def test_listar_pedidos_usa_sessao_de_leitura(
+    client: AsyncClient, session_factory
+) -> None:
+    """A listagem GET /pedidos usa a sessão de leitura (réplica) da issue #96."""
+    from app.db import get_read_db
+    from app.main import app
+
+    usada = {"valor": False}
+
+    async def _leitura():
+        usada["valor"] = True
+        async with session_factory() as sessao:
+            yield sessao
+
+    app.dependency_overrides[get_read_db] = _leitura
+    response = await client.get(
+        "/pedidos",
+        headers={"Authorization": f"Bearer {VALID_TOKEN}"},
+    )
+
+    assert response.status_code == 200
+    assert usada["valor"] is True
+
+
 async def test_cancelar_pedido_sucesso(client: AsyncClient) -> None:
     create_resp = await client.post(
         "/pedidos",
