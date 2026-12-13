@@ -6,6 +6,8 @@
 # Dead Letter Queues (DLQ), retenção de 4 dias (345600s) e maxReceiveCount=3:
 #   - caixanamao-pedidos-criados      (+ caixanamao-pedidos-criados-dlq)
 #   - caixanamao-estoque-atualizado   (+ caixanamao-estoque-atualizado-dlq)
+#   - caixanamao-comandos-pedidos     (+ caixanamao-comandos-pedidos-dlq)
+#   - caixanamao-auditoria-eventos    (+ caixanamao-auditoria-eventos-dlq)
 #
 # Uso:
 #   bash scripts/configurar_sqs.sh --dry-run
@@ -19,7 +21,12 @@ ENDPOINT_URL=""
 DRY_RUN="false"
 RETENCAO="345600"
 MAX_RECEIVE="3"
-FILAS=("caixanamao-pedidos-criados" "caixanamao-estoque-atualizado")
+FILAS=(
+    "caixanamao-pedidos-criados"
+    "caixanamao-estoque-atualizado"
+    "caixanamao-comandos-pedidos"
+    "caixanamao-auditoria-eventos"
+)
 
 usage() {
     cat <<'EOF'

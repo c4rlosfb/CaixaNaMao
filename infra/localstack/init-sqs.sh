@@ -40,6 +40,8 @@ criar_fila_com_dlq() {
 
 criar_fila_com_dlq "caixanamao-pedidos-criados"
 criar_fila_com_dlq "caixanamao-estoque-atualizado"
+criar_fila_com_dlq "caixanamao-comandos-pedidos"
+criar_fila_com_dlq "caixanamao-auditoria-eventos"
 
 echo "[init-sqs] Filas SQS prontas:"
 awslocal sqs list-queues

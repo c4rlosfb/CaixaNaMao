@@ -132,6 +132,23 @@ def pedido_id_idempotente(chave: str) -> uuid.UUID:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{_NAMESPACE_PEDIDO}/{chave}")
 
 
+def preparar_pedido_async(
+    *,
+    barraca_id: uuid.UUID,
+    payload: PedidoCreate,
+    idempotency_key: str | None = None,
+) -> tuple[uuid.UUID, Decimal]:
+    """Valida catálogo/preços localmente e deriva `pedido_id` sem tocar banco nem gRPC (issue #95)."""
+    _validar_itens_catalogo_online(payload.itens, barraca_id)
+    total = sum(
+        (Decimal(str(item.preco_unitario)) * item.quantidade for item in payload.itens),
+        Decimal(0),
+    )
+    _validar_total(total)
+    pedido_id = pedido_id_idempotente(idempotency_key) if idempotency_key else uuid.uuid4()
+    return pedido_id, total
+
+
 class PedidoService:
     def __init__(
         self,
@@ -166,22 +183,25 @@ class PedidoService:
         payload: PedidoCreate,
         idempotency_key: str | None = None,
         barraca_id: uuid.UUID = BARRACA_PADRAO_ID,
+        *,
+        pedido_id_fornecido: uuid.UUID | None = None,
+        terminal_id: uuid.UUID | None = None,
     ) -> tuple[Pedido, bool]:
-        """Fluxo completo de criação de pedido online (arquitetura §3.2).
+        """Fluxo completo de criação de pedido online (arquitetura §3.2 e consumidor SQS #95).
 
         Retorna `(pedido, criado_novo)` onde `criado_novo=False` indica replay
-        idempotente (mesma `Idempotency-Key`), permitindo evitar eventos de
-        auditoria duplicados.
-
-        1. Valida itens (feito nos schemas Pydantic)
-        2. Reserva estoque via gRPC para cada item (com isolamento por `barraca_id`)
-        3. Persiste o pedido como CONFIRMADO (commit explícito)
-        4. Publica evento PedidoCriado no SQS (best-effort, após o commit)
+        idempotente (mesma `Idempotency-Key` ou reentrega SQS do mesmo `pedido_id`),
+        permitindo evitar eventos de auditoria e reservas duplicadas.
         """
-        pedido_id = pedido_id_idempotente(idempotency_key) if idempotency_key else uuid.uuid4()
+        if pedido_id_fornecido is not None:
+            pedido_id = pedido_id_fornecido
+        elif idempotency_key:
+            pedido_id = pedido_id_idempotente(idempotency_key)
+        else:
+            pedido_id = uuid.uuid4()
 
-        # Retry do mesmo cliente (mesma Idempotency-Key) devolve o pedido já criado.
-        if idempotency_key is not None:
+        # Retry do mesmo cliente (Idempotency-Key) ou reentrega SQS em Competing Consumers.
+        if idempotency_key is not None or pedido_id_fornecido is not None:
             existente = await self._repo.get_by_id(pedido_id)
             if existente is not None:
                 if existente.vendedor_id != vendedor_id or existente.barraca_id != barraca_id:
@@ -190,7 +210,8 @@ class PedidoService:
                         detail="Idempotency-Key já utilizada por outro vendedor",
                     )
                 logger.info(
-                    "Retry idempotente do pedido %s (Idempotency-Key reapresentada)", pedido_id
+                    "Replay idempotente do pedido %s (pedido já persistido anteriormente)",
+                    pedido_id,
                 )
                 return existente, False
 
@@ -238,6 +259,7 @@ class PedidoService:
                 total=total,
                 pedido_id=pedido_id,
                 barraca_id=barraca_id,
+                terminal_id=terminal_id,
             )
             await self._db.commit()
         except IntegrityError as exc:

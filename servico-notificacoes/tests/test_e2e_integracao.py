@@ -356,7 +356,7 @@ else:
 
     script_path = str(RAIZ_REPO / "scripts" / "configurar_sqs.sh")
 
-    # 1ª execução: filas ainda não existem -> create-queue (2 DLQs + 2 filas principais)
+    # 1ª execução: filas ainda não existem -> create-queue (4 DLQs + 4 filas principais)
     r1 = subprocess.run(
         [bash, script_path, "--region", "us-east-1"],
         env=env,
@@ -366,11 +366,16 @@ else:
     )
     assert r1.returncode == 0, f"stdout={r1.stdout}\nstderr={r1.stderr}"
     calls_1 = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert sum(1 for c in calls_1 if c["cmd"] == "create-queue") == 4
+    assert sum(1 for c in calls_1 if c["cmd"] == "create-queue") == 8
     assert sum(1 for c in calls_1 if c["cmd"] == "set-queue-attributes") == 0
 
     estado = json.loads(estado_path.read_text(encoding="utf-8"))
-    for fila in ("caixanamao-pedidos-criados", "caixanamao-estoque-atualizado"):
+    for fila in (
+        "caixanamao-pedidos-criados",
+        "caixanamao-estoque-atualizado",
+        "caixanamao-comandos-pedidos",
+        "caixanamao-auditoria-eventos",
+    ):
         attrs = estado[fila]["attributes"]
         assert attrs["MessageRetentionPeriod"] == "345600"
         redrive = json.loads(attrs["RedrivePolicy"])
@@ -389,5 +394,5 @@ else:
     assert r2.returncode == 0, f"stdout={r2.stdout}\nstderr={r2.stderr}"
     calls_2 = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert sum(1 for c in calls_2 if c["cmd"] == "create-queue") == 0
-    assert sum(1 for c in calls_2 if c["cmd"] == "get-queue-url") == 4
-    assert sum(1 for c in calls_2 if c["cmd"] == "set-queue-attributes") == 4
+    assert sum(1 for c in calls_2 if c["cmd"] == "get-queue-url") == 8
+    assert sum(1 for c in calls_2 if c["cmd"] == "set-queue-attributes") == 8

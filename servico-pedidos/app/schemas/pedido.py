@@ -70,3 +70,13 @@ class PedidoResponse(BaseModel):
 class PedidoListResponse(BaseModel):
     total: int
     items: list[PedidoResponse]
+
+
+class PedidoAsyncAcceptedResponse(BaseModel):
+    """Resposta HTTP 202 Accepted da ingestão assíncrona via fila SQS (issue #95)."""
+
+    pedido_id: uuid.UUID
+    status: str = "ENFILEIRADO"
+    status_url: str
+    eventos_url: str
+    correlation_id: str

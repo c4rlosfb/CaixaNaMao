@@ -48,6 +48,15 @@ class Settings(BaseSettings):
     aws_secret_access_key: str | None = None
     aws_session_token: str | None = None
     sqs_queue_estoque: str = "caixanamao-estoque-atualizado"
+    sqs_queue_auditoria: str = "caixanamao-auditoria-eventos"
+    sqs_auditoria_habilitado: bool | None = None
+    sqs_auto_create_queues: bool = True
+
+    # --- Auditoria serviço-a-serviço (SQS primário + fallback HTTP — ADR-011 / issue #95) ---
+    auth_service_url: str = "http://servico-autenticacao:8001"
+    internal_audit_token: str = ""
+    audit_timeout_segundos: float = 2.0
+    audit_max_inflight: int = 256
 
     # --- Observabilidade ---
     log_level: str = "INFO"

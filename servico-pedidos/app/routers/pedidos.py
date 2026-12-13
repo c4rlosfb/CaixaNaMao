@@ -2,21 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.jwt import TokenPayload
+from app.auth.jwt import TokenPayload, decode_token
 from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.clients.sqs_client import SQSClient, get_sqs_client
-from app.dependencies import get_current_user, get_db, require_barraca
+from app.config import settings
+from app.db import AsyncSessionFactory
+from app.dependencies import get_current_user, get_db, get_optional_user, require_barraca
 from app.schemas.cota import SincronizarOfflineRequest, SincronizarOfflineResponse
-from app.schemas.pedido import PedidoCreate, PedidoListResponse, PedidoResponse
-from app.services.pedido_service import PedidoService
-from app.telemetry import validar_uuid
+from app.schemas.pedido import (
+    PedidoAsyncAcceptedResponse,
+    PedidoCreate,
+    PedidoListResponse,
+    PedidoResponse,
+)
+from app.services.pedido_eventos import PedidoEventBus, get_pedido_event_bus
+from app.services.pedido_service import PedidoService, preparar_pedido_async
+from app.telemetry import get_correlation_id, get_request_id, set_actor_context, validar_uuid
 
 router = APIRouter(prefix="/pedidos", tags=["pedidos"])
 
@@ -28,6 +41,8 @@ BarracaDep = Annotated[TokenPayload, Depends(require_barraca)]
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
 SqsDep = Annotated[SQSClient, Depends(get_sqs_client)]
 AuditDep = Annotated[AuditClient, Depends(get_audit_client)]
+EventBusDep = Annotated[PedidoEventBus, Depends(get_pedido_event_bus)]
+UsuarioOpcionalDep = Annotated[TokenPayload | None, Depends(get_optional_user)]
 
 
 def _make_service(db: SessaoDep, estoque: EstoqueDep, sqs: SqsDep) -> PedidoService:
@@ -44,6 +59,48 @@ def _ip_cliente(request: Request) -> str | None:
 def _terminal_uuid(valor: str | None) -> uuid.UUID | None:
     valido = validar_uuid(valor)
     return uuid.UUID(valido) if valido is not None else None
+
+
+def _autenticar_sse(
+    current_user: TokenPayload | None,
+    access_token: str | None,
+    token: str | None,
+) -> TokenPayload:
+    """Autentica via header Authorization Bearer ou query param (compatível com EventSource)."""
+    if current_user is not None:
+        return current_user
+    bruto = (access_token or token or "").strip()
+    if not bruto:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token de autenticação ausente",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    usuario = decode_token(bruto)
+    set_actor_context(
+        actor_id=str(usuario.vendedor_id),
+        actor_email=usuario.actor_email,
+        oauth_provider=usuario.oauth_provider,
+    )
+    return usuario
+
+
+def _fabrica_sessao_sse(request: Request):
+    """Resolve sessões de leitura respeitando `dependency_overrides[get_db]` em testes."""
+    override = request.app.dependency_overrides.get(get_db)
+    if override is None:
+        return AsyncSessionFactory
+
+    @asynccontextmanager
+    async def _sessao_override() -> AsyncGenerator[AsyncSession, None]:
+        gerador = override()
+        sessao = await anext(gerador)
+        try:
+            yield sessao
+        finally:
+            await gerador.aclose()
+
+    return _sessao_override
 
 
 @router.post(
@@ -98,6 +155,103 @@ async def sincronizar_offline(
         },
     )
     return resposta
+
+
+@router.post(
+    "/async",
+    response_model=PedidoAsyncAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Enfileira a criação assíncrona de um pedido via AWS SQS (202 Accepted)",
+    description=(
+        "Valida JWT e catálogo localmente, deriva `pedido_id` determinístico "
+        "(`Idempotency-Key` ou UUIDv4) e publica o comando na fila `caixanamao-comandos-pedidos` "
+        "**antes** de tocar no `servico-estoque` ou no `pedidos_db` "
+        "(padrão *Queue-Based Load Leveling* + *Competing Consumers*)."
+    ),
+)
+async def criar_pedido_async(
+    payload: PedidoCreate,
+    request: Request,
+    current_user: BarracaDep,
+    sqs: SqsDep,
+    event_bus: EventBusDep,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            description="Chave opcional do cliente para derivar `pedido_id` determinístico",
+        ),
+    ] = None,
+    x_terminal_id: Annotated[
+        str | None,
+        Header(
+            alias="X-Terminal-ID",
+            description="UUID opcional do terminal que originou o pedido",
+        ),
+    ] = None,
+) -> PedidoAsyncAcceptedResponse:
+    assert current_user.barraca_id is not None
+    pedido_id, _ = preparar_pedido_async(
+        barraca_id=current_user.barraca_id,
+        payload=payload,
+        idempotency_key=idempotency_key,
+    )
+    corr_id = get_correlation_id() or str(uuid.uuid4())
+    req_id = get_request_id() or str(uuid.uuid4())
+    terminal_uuid = _terminal_uuid(x_terminal_id)
+
+    comando = {
+        "command_id": str(uuid.uuid4()),
+        "command_type": "CriarPedido",
+        "pedido_id": str(pedido_id),
+        "vendedor_id": str(current_user.vendedor_id),
+        "barraca_id": str(current_user.barraca_id),
+        "idempotency_key": idempotency_key,
+        "terminal_id": str(terminal_uuid) if terminal_uuid is not None else None,
+        "ip_origem": _ip_cliente(request),
+        "correlation_id": corr_id,
+        "request_id": req_id,
+        "actor": {
+            "sub": str(current_user.vendedor_id),
+            "role": current_user.role,
+            "barraca_id": str(current_user.barraca_id),
+            "email": current_user.actor_email,
+            "nome": current_user.actor_nome,
+            "oauth_provider": current_user.oauth_provider,
+            "auth_method": current_user.auth_method,
+        },
+        "itens": [
+            {
+                "item_id": str(item.item_id),
+                "quantidade": item.quantidade,
+                "preco_unitario": str(item.preco_unitario),
+            }
+            for item in payload.itens
+        ],
+        "enfileirado_em": datetime.now(timezone.utc).isoformat(),
+    }
+
+    publicado = await asyncio.to_thread(sqs.publish_comando_pedido, comando)
+    if not publicado:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Fila de comandos de pedidos temporariamente indisponível",
+            headers={"Retry-After": "5"},
+        )
+
+    event_bus.registrar_enfileirado(
+        pedido_id,
+        barraca_id=current_user.barraca_id,
+        vendedor_id=current_user.vendedor_id,
+        correlation_id=corr_id,
+    )
+    return PedidoAsyncAcceptedResponse(
+        pedido_id=pedido_id,
+        status="ENFILEIRADO",
+        status_url=f"/pedidos/{pedido_id}",
+        eventos_url=f"/pedidos/{pedido_id}/eventos",
+        correlation_id=corr_id,
+    )
 
 
 @router.post(
@@ -158,6 +312,72 @@ async def criar_pedido(
             },
         )
     return PedidoResponse.model_validate(pedido)
+
+
+@router.get(
+    "/{pedido_id}/eventos",
+    summary="Stream Server-Sent Events (SSE) de confirmação/falha do pedido assíncrono",
+    description=(
+        "Notifica o cliente em tempo real (`text/event-stream`) assim que o pedido enfileirado "
+        "em `POST /pedidos/async` é confirmado por uma réplica consumidora ou falha."
+    ),
+)
+async def eventos_pedido_sse(
+    pedido_id: uuid.UUID,
+    request: Request,
+    event_bus: EventBusDep,
+    current_user: UsuarioOpcionalDep = None,
+    access_token: Annotated[
+        str | None,
+        Query(description="JWT opcional via query para compatibilidade com EventSource do navegador"),
+    ] = None,
+    token: Annotated[
+        str | None,
+        Query(description="Alias opcional de access_token para EventSource"),
+    ] = None,
+) -> StreamingResponse:
+    usuario = _autenticar_sse(current_user, access_token, token)
+    session_factory = _fabrica_sessao_sse(request)
+
+    # Isolamento multi-tenant pré-stream caso o pedido já exista localmente ou no banco
+    estado_local = event_bus.obter_estado_local(pedido_id)
+    if (
+        estado_local is not None
+        and not usuario.is_admin
+        and str(estado_local.get("barraca_id")) != str(usuario.barraca_id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pedido {pedido_id} não encontrado",
+        )
+
+    persistido = await event_bus.consultar_pedido_persistido(pedido_id, session_factory)
+    if (
+        persistido is not None
+        and not usuario.is_admin
+        and str(persistido.get("barraca_id")) != str(usuario.barraca_id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Pedido {pedido_id} não encontrado",
+        )
+
+    gerador = event_bus.stream_eventos(
+        pedido_id,
+        current_user=usuario,
+        session_factory=session_factory,
+        timeout_segundos=settings.sse_timeout_segundos,
+        poll_interval_segundos=settings.sse_poll_interval_segundos,
+    )
+    return StreamingResponse(
+        gerador,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(
