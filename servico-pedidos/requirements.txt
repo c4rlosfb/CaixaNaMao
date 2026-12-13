@@ -17,8 +17,9 @@ grpcio==1.66.1
 # Runtime do protobuf exigido pelos stubs gerados por grpcio-tools.
 protobuf==5.29.6
 
-# --- Mensageria assíncrona (AWS SQS) ---
+# --- Mensageria assíncrona (AWS SQS) e estado efêmero SSE (Redis) ---
 boto3==1.35.18
+redis==5.1.0
 
 # --- Autenticação JWT (validação local HS256) ---
 pyjwt==2.9.0

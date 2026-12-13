@@ -175,6 +175,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       SQS_QUEUE_PEDIDOS: ${SQS_QUEUE_PEDIDOS:-caixanamao-pedidos-criados}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8000,http://localhost:8080,http://localhost:8081,http://127.0.0.1:8081}"
       PERMITIR_DEV_TOKENS: ${PERMITIR_DEV_TOKENS:-true}

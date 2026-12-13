@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     sqs_auto_create_queues: bool = True
     sse_timeout_segundos: float = 30.0
     sse_poll_interval_segundos: float = 0.25
+    # Redis compartilhado opcional para propagar estados terminais SSE (`FALHOU`) entre réplicas.
+    redis_url: str = ""
+    sse_estado_ttl_segundos: int = 600
 
     # --- Circuit Breaker do caminho Pedidos -> Estoque (issue #16) ---
     # Depois de N falhas de transporte consecutivas o circuito abre e as chamadas

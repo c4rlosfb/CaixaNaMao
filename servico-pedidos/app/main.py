@@ -23,6 +23,7 @@ from app.services.comando_pedidos_worker import (
     ambiente_sqs_disponivel,
     get_comando_pedidos_worker,
 )
+from app.services.pedido_eventos import get_pedido_event_bus
 from app.services.pedido_service import aguardar_publicacoes
 from app.telemetry import CorrelationMiddleware, configurar_logging, get_instance_id
 
@@ -52,6 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if worker.ativo:
             await worker.parar()
         await aguardar_publicacoes()
+        await get_pedido_event_bus().close()
         await audit.close()
         await client.close()
         # Fecha o pool do SQLAlchemy (sem isso as conexões ficam até o processo morrer).
