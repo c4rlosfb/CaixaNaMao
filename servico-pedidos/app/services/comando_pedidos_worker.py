@@ -397,7 +397,7 @@ class ComandoPedidosWorker:
                 status_str = (
                     pedido.status.value if hasattr(pedido.status, "value") else str(pedido.status)
                 )
-                self._event_bus.notificar_resultado(
+                await self._event_bus.publicar_resultado(
                     pedido.id,
                     status=status_str,
                     barraca_id=pedido.barraca_id,
@@ -428,7 +428,7 @@ class ComandoPedidosWorker:
 
                 # Rejeição definitiva de domínio (ex.: ESTOQUE_INSUFICIENTE) -> avisa SSE e faz ACK
                 self._contadores["rejeitados"] += 1
-                self._event_bus.notificar_resultado(
+                await self._event_bus.publicar_resultado(
                     pedido_id,
                     status="FALHOU",
                     barraca_id=barraca_id,

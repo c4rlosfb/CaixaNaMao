@@ -8,6 +8,8 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import fakeredis
+import fakeredis.aioredis
 import httpx
 import pytest
 from botocore.exceptions import ClientError
@@ -382,3 +384,206 @@ async def test_audit_client_publica_no_sqs_e_mantem_fallback_http() -> None:
         await aguardar_auditorias()
         assert len(recebidos_http) == 2
         assert recebidos_http[1]["acao"] == "PEDIDO_CANCELADO"
+
+
+# ---------------------------------------------------------------------------
+# Issue #108 — Propagação de estado terminal FALHOU no SSE entre réplicas
+# ---------------------------------------------------------------------------
+
+
+async def test_sse_recebe_falhou_publicado_antes_em_outra_replica_via_redis(
+    client: AsyncClient,
+    session_factory: async_sessionmaker,
+) -> None:
+    """Issue #108: estado FALHOU publicado na réplica 1 é entregue imediatamente pela réplica 2."""
+    from app.main import app
+
+    server = fakeredis.FakeServer()
+    redis_r1 = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    redis_r2 = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    bus_r1 = PedidoEventBus(redis_client=redis_r1, estado_ttl_segundos=600)
+    bus_r2 = PedidoEventBus(redis_client=redis_r2, estado_ttl_segundos=600)
+
+    pedido_id = uuid.uuid4()
+    vendedor_id = uuid.uuid4()
+    corr_id = str(uuid.uuid4())
+    await bus_r1.publicar_resultado(
+        pedido_id,
+        status="FALHOU",
+        barraca_id=BARRACA_01_ID,
+        vendedor_id=vendedor_id,
+        correlation_id=corr_id,
+        erro="Estoque insuficiente para o item",
+        codigo_http=422,
+    )
+
+    tok = make_test_token(role="BARRACA", barraca_id=BARRACA_01_ID)
+    app.dependency_overrides[get_pedido_event_bus] = lambda: bus_r2
+    try:
+        quadros: list[str] = []
+        async with client.stream(
+            "GET",
+            f"/pedidos/{pedido_id}/eventos?access_token={tok}",
+        ) as resp:
+            assert resp.status_code == 200
+            async for linha in resp.aiter_lines():
+                if linha:
+                    quadros.append(linha)
+
+        texto = "\n".join(quadros)
+        assert "event: pedido" in texto
+        assert '"status": "FALHOU"' in texto
+        assert '"erro": "Estoque insuficiente para o item"' in texto
+        assert '"codigo_http": 422' in texto
+        assert "event: timeout" not in texto
+    finally:
+        app.dependency_overrides.pop(get_pedido_event_bus, None)
+        await redis_r1.aclose()
+        await redis_r2.aclose()
+
+
+async def test_sse_recebe_falhou_em_voo_de_outra_replica_durante_stream(
+    session_factory: async_sessionmaker,
+) -> None:
+    """Issue #108: SSE aberto na réplica 2 recebe FALHOU publicado pela réplica 1 durante o stream."""
+    server = fakeredis.FakeServer()
+    redis_r1 = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    redis_r2 = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    bus_r1 = PedidoEventBus(redis_client=redis_r1, estado_ttl_segundos=600)
+    bus_r2 = PedidoEventBus(redis_client=redis_r2, estado_ttl_segundos=600)
+
+    pedido_id = uuid.uuid4()
+    vendedor_id = uuid.uuid4()
+    corr_id = str(uuid.uuid4())
+    usuario = TokenPayload(
+        sub=str(vendedor_id),
+        role="BARRACA",
+        barraca_id=str(BARRACA_01_ID),
+    )
+
+    async def _publicar_apos_atraso() -> None:
+        await asyncio.sleep(0.08)
+        await bus_r1.publicar_resultado(
+            pedido_id,
+            status="FALHOU",
+            barraca_id=BARRACA_01_ID,
+            vendedor_id=vendedor_id,
+            correlation_id=corr_id,
+            erro="Estoque insuficiente",
+            codigo_http=422,
+        )
+
+    tarefa = asyncio.create_task(_publicar_apos_atraso())
+    quadros: list[str] = []
+    try:
+        async for quadro in bus_r2.stream_eventos(
+            pedido_id,
+            current_user=usuario,
+            session_factory=session_factory,
+            timeout_segundos=2.0,
+            poll_interval_segundos=0.05,
+        ):
+            quadros.append(quadro)
+        await tarefa
+    finally:
+        await redis_r1.aclose()
+        await redis_r2.aclose()
+
+    texto = "".join(quadros)
+    assert "event: status" in texto
+    assert '"status": "ENFILEIRADO"' in texto
+    assert "event: pedido" in texto
+    assert '"status": "FALHOU"' in texto
+    assert '"erro": "Estoque insuficiente"' in texto
+    assert "event: timeout" not in texto
+
+
+async def test_sse_falhou_compartilhado_respeita_isolamento_multi_tenant(
+    session_factory: async_sessionmaker,
+) -> None:
+    """Issue #108: usuário de outra barraca não recebe estado FALHOU publicado no Redis."""
+    server = fakeredis.FakeServer()
+    redis_r1 = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    redis_r2 = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    bus_r1 = PedidoEventBus(redis_client=redis_r1, estado_ttl_segundos=600)
+    bus_r2 = PedidoEventBus(redis_client=redis_r2, estado_ttl_segundos=600)
+
+    pedido_id = uuid.uuid4()
+    await bus_r1.publicar_resultado(
+        pedido_id,
+        status="FALHOU",
+        barraca_id=BARRACA_01_ID,
+        vendedor_id=uuid.uuid4(),
+        correlation_id=str(uuid.uuid4()),
+        erro="Erro restrito à barraca 01",
+        codigo_http=422,
+    )
+
+    usuario_outra_barraca = TokenPayload(
+        sub=str(uuid.uuid4()),
+        role="BARRACA",
+        barraca_id=str(BARRACA_02_ID),
+    )
+
+    try:
+        quadros = [
+            q
+            async for q in bus_r2.stream_eventos(
+                pedido_id,
+                current_user=usuario_outra_barraca,
+                session_factory=session_factory,
+                timeout_segundos=1.0,
+                poll_interval_segundos=0.05,
+            )
+        ]
+        assert quadros == []
+    finally:
+        await redis_r1.aclose()
+        await redis_r2.aclose()
+
+
+async def test_pedido_event_bus_fail_open_quando_redis_indisponivel(
+    session_factory: async_sessionmaker,
+) -> None:
+    """Issue #108: falha de conexão no Redis não quebra publicação local nem stream SSE."""
+
+    class _RedisQuebrado:
+        async def set(self, *_args: Any, **_kwargs: Any) -> None:
+            raise ConnectionError("Redis offline")
+
+        async def get(self, *_args: Any, **_kwargs: Any) -> str | None:
+            raise ConnectionError("Redis offline")
+
+    bus = PedidoEventBus(redis_client=_RedisQuebrado())
+    pedido_id = uuid.uuid4()
+    vendedor_id = uuid.uuid4()
+    usuario = TokenPayload(
+        sub=str(vendedor_id),
+        role="BARRACA",
+        barraca_id=str(BARRACA_01_ID),
+    )
+
+    resultado = await bus.publicar_resultado(
+        pedido_id,
+        status="FALHOU",
+        barraca_id=BARRACA_01_ID,
+        vendedor_id=vendedor_id,
+        correlation_id=str(uuid.uuid4()),
+        erro="Sem estoque",
+        codigo_http=422,
+    )
+    assert resultado["status"] == "FALHOU"
+
+    quadros = [
+        q
+        async for q in bus.stream_eventos(
+            pedido_id,
+            current_user=usuario,
+            session_factory=session_factory,
+            timeout_segundos=0.5,
+            poll_interval_segundos=0.05,
+        )
+    ]
+    assert len(quadros) == 1
+    assert '"status": "FALHOU"' in quadros[0]
+    assert '"erro": "Sem estoque"' in quadros[0]
