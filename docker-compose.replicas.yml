@@ -104,6 +104,7 @@ services:
       DB_POOL_SIZE: ${DB_POOL_SIZE:-2}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
       DB_READ_POOL_SIZE: ${DB_READ_POOL_SIZE:-1}
+      DB_READ_MAX_OVERFLOW: ${DB_READ_MAX_OVERFLOW:-1}
       DATABASE_READ_URL: postgresql+asyncpg://pedidos_user:${PEDIDOS_DB_PASSWORD:-pedidos_pass}@postgres-replica:5432/pedidos_db
     depends_on: !override
       postgres:
@@ -158,6 +159,7 @@ services:
       DB_POOL_SIZE: ${DB_POOL_SIZE:-2}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-2}
       DB_READ_POOL_SIZE: ${DB_READ_POOL_SIZE:-1}
+      DB_READ_MAX_OVERFLOW: ${DB_READ_MAX_OVERFLOW:-1}
       DATABASE_READ_URL: postgresql+asyncpg://auth_user:${AUTH_DB_PASSWORD:-auth_pass}@postgres-replica:5432/autenticacao_db
     depends_on: !override
       postgres:

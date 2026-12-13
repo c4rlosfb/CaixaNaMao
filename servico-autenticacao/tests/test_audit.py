@@ -54,6 +54,28 @@ def _evento(
     }
 
 
+async def test_listagem_usa_sessao_de_leitura(
+    client: AsyncClient, session_factory, dados: dict
+) -> None:
+    """A listagem de auditoria consome a dependência de leitura da réplica (#96)."""
+    from app.db import get_read_session
+    from app.main import app
+
+    usada = {"valor": False}
+
+    async def _leitura():
+        usada["valor"] = True
+        async with session_factory() as sessao:
+            yield sessao
+
+    app.dependency_overrides[get_read_session] = _leitura
+    headers = await _admin_headers(client)
+    resposta = await client.get("/audit/acoes", headers=headers)
+
+    assert resposta.status_code == 200
+    assert usada["valor"] is True
+
+
 async def test_ingestao_exige_token_interno(client: AsyncClient, dados: dict) -> None:
     body = _evento(usuario_id=dados["user01_id"], barraca_id=dados["barraca01_id"])
 

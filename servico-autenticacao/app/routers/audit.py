@@ -12,6 +12,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.db import get_read_session
 from app.deps import get_current_user, get_sessao
 from app.models.entities import AuditLog, Barraca, Usuario
 from app.schemas import (
@@ -32,6 +33,7 @@ from app.utils import como_utc
 router = APIRouter(prefix="/audit", tags=["audit"])
 
 SessaoDep = Annotated[AsyncSession, Depends(get_sessao)]
+SessaoLeituraDep = Annotated[AsyncSession, Depends(get_read_session)]
 UsuarioDep = Annotated[Usuario, Depends(get_current_user)]
 
 
@@ -131,7 +133,7 @@ async def ingerir_evento(
 )
 async def listar_acoes(
     usuario: UsuarioDep,
-    sessao: SessaoDep,
+    sessao: SessaoLeituraDep,
     usuario_id: Annotated[uuid.UUID | None, Query()] = None,
     actor_email: Annotated[str | None, Query(max_length=320)] = None,
     barraca_id: Annotated[uuid.UUID | None, Query()] = None,

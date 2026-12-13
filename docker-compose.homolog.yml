@@ -63,6 +63,15 @@ services:
       - sh
       - -c
       - 'set -e; if [ "$${RUN_MIGRATIONS:-true}" != "false" ]; then alembic upgrade head; fi; if [ "$${RUN_SEED_AUTH:-true}" != "false" ]; then python -m app.seed; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers 1'
+    environment:
+      # Alinhado ao consumidor de comandos: vazio usa AWS SQS real (IAM Role
+      # ou AWS Academy); defina SQS_HOMOLOG_ENDPOINT_URL apenas com --profile localstack.
+      AWS_ENDPOINT_URL: ${SQS_HOMOLOG_ENDPOINT_URL:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      SQS_QUEUE_AUDITORIA: ${SQS_QUEUE_AUDITORIA:-caixanamao-auditoria-eventos}
+      SQS_AUDITORIA_WORKER_HABILITADO: ${SQS_AUDITORIA_WORKER_HABILITADO:-true}
     ports: !override
       - "0.0.0.0:8001:8001"
 

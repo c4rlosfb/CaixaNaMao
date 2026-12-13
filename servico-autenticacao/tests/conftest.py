@@ -29,6 +29,7 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from app.config import settings  # noqa: E402
+from app.db import get_read_session  # noqa: E402
 from app.deps import get_sessao  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.base import Base  # noqa: E402
@@ -126,6 +127,9 @@ async def client(session_factory) -> AsyncGenerator[AsyncClient, None]:
                 raise
 
     app.dependency_overrides[get_sessao] = _override_sessao
+    # GET /audit/acoes usa a sessão de leitura (#96); nos testes ela aponta para
+    # o mesmo SQLite, exercitando o contrato sem réplica física.
+    app.dependency_overrides[get_read_session] = _override_sessao
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as ac:
