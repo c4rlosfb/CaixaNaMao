@@ -47,6 +47,7 @@ const state = {
   syncReexecutar: false,
   pendentesDispositivo: 0,
   modoFilaAsync: false,
+  enviandoAsync: false,
   sseStreamsAtivos: new Set(),
 };
 
@@ -617,7 +618,7 @@ function renderizarCarrinho() {
       quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : `Abate ${totalUnidades} un da cota local`}</span><span>Restarão ${restante} un</span>`;
     }
   }
-  btnConfirmar.disabled = false;
+  btnConfirmar.disabled = Boolean(state.enviandoAsync);
 }
 
 function badgeStatusVenda(status) {
@@ -761,6 +762,11 @@ function atualizarPainelPedidoAsync({ status, pedidoId, correlationId, origem = 
 }
 
 async function confirmarVendaAssincrona(itens) {
+  if (state.enviandoAsync) return;
+  state.enviandoAsync = true;
+  const btnConfirmar = $("btn-confirmar-venda");
+  if (btnConfirmar) btnConfirmar.disabled = true;
+
   const itensSnapshot = itens.map((i) => ({
     item_id: i.item_id,
     nome: i.nome,
@@ -818,6 +824,7 @@ async function confirmarVendaAssincrona(itens) {
           toast(`Pedido ${String(pedidoId).slice(0, 8)} CONFIRMADO via ${String(ev.origem || "SSE").toUpperCase()}!`, "success");
           await sincronizarCatalogoECotasOnline().catch(() => {});
         } else {
+          await sincronizarCatalogoECotasOnline().catch(() => {});
           if (state.carrinho.size === 0) {
             for (const snap of itensSnapshot) {
               state.carrinho.set(snap.item_id, { ...snap });
@@ -826,7 +833,6 @@ async function confirmarVendaAssincrona(itens) {
             renderizarCatalogo();
             renderizarCarrinho();
           }
-          await sincronizarCatalogoECotasOnline().catch(() => {});
           toast(
             `Pedido ${String(pedidoId).slice(0, 8)} terminou com status ${st}${ev.erro ? `: ${ev.erro}` : ""}. Comanda restaurada para revisão.`,
             "error"
@@ -848,6 +854,9 @@ async function confirmarVendaAssincrona(itens) {
     state.sseStreamsAtivos.add(fecharStream);
   } catch (err) {
     toast(`Falha ao enfileirar pedido assíncrono: ${err.message || "Erro desconhecido"}`, "error");
+  } finally {
+    state.enviandoAsync = false;
+    renderizarCarrinho();
   }
 }
 
