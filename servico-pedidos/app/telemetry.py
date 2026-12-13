@@ -10,6 +10,7 @@ Padroniza o rastreio de transações ponta a ponta:
 from __future__ import annotations
 
 import logging
+import socket
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,8 +20,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 CORRELATION_ID_HEADER = "x-correlation-id"
 REQUEST_ID_HEADER = "x-request-id"
+INSTANCE_ID_HEADER = "x-instance-id"
 CORRELATION_ID_HTTP_HEADER = "X-Correlation-ID"
 REQUEST_ID_HTTP_HEADER = "X-Request-ID"
+INSTANCE_ID_HTTP_HEADER = "X-Instance-ID"
 
 ACTOR_ID_HEADER = "x-actor-id"
 ACTOR_EMAIL_HEADER = "x-actor-email"
@@ -57,6 +60,11 @@ def validar_ou_gerar_uuid(valor: str | None = None) -> str:
 def get_correlation_id() -> str | None:
     """Retorna o correlation_id do contexto assíncrono atual."""
     return _correlation_id_ctx.get()
+
+
+def get_instance_id() -> str:
+    """Retorna o identificador da instância/container atual (`socket.gethostname()`)."""
+    return socket.gethostname()
 
 
 def get_request_id() -> str | None:
@@ -188,6 +196,7 @@ class CorrelationMiddleware:
                     headers_list = list(message.get("headers", []))
                     headers_list.append((b"x-correlation-id", corr_id.encode("latin1")))
                     headers_list.append((b"x-request-id", req_id.encode("latin1")))
+                    headers_list.append((b"x-instance-id", get_instance_id().encode("latin1")))
                     message["headers"] = headers_list
                 await send(message)
 

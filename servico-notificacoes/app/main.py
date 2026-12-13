@@ -21,7 +21,7 @@ from app.idempotency import IdempotencyStore, RedisIdempotencyStore
 from app.processor import EventProcessor, MetricasServico
 from app.schemas import NotificacoesListResponse, SeveridadeNotificacao, TipoNotificacao
 from app.sqs_consumer import Boto3SQSAdapter, SQSConsumerWorker
-from app.telemetry import CorrelationMiddleware, configurar_logging
+from app.telemetry import CorrelationMiddleware, configurar_logging, get_instance_id
 
 configurar_logging(settings.log_level)
 logger = logging.getLogger(__name__)
@@ -45,8 +45,11 @@ class RuntimeNotificacoes:
 
 
 def criar_runtime_padrao() -> RuntimeNotificacoes:
-    historico = HistoricoNotificacoes(max_itens=settings.historico_max_itens)
     redis_client = aioredis.from_url(settings.redis_url, decode_responses=True)
+    historico = HistoricoNotificacoes(
+        max_itens=settings.historico_max_itens,
+        redis_client=redis_client,
+    )
     idempotency: IdempotencyStore = RedisIdempotencyStore(
         redis_client,
         fallback_max_items=settings.idempotency_memory_max_items,
@@ -149,6 +152,7 @@ def criar_app(runtime: RuntimeNotificacoes | None = None) -> FastAPI:
         return {
             "status": status_geral,
             "service": "servico-notificacoes",
+            "instance_id": get_instance_id(),
             "worker_ativo": worker_ativo,
             "redis_disponivel": redis_ok,
             "filas": filas,
@@ -163,6 +167,7 @@ def criar_app(runtime: RuntimeNotificacoes | None = None) -> FastAPI:
         rt = _runtime()
         resumo = rt.processor.metricas.resumo()
         resumo["historico_em_memoria"] = rt.historico.total()
+        resumo["historico_total"] = await rt.historico.total_async()
         return resumo
 
     @aplicacao.get(
@@ -178,7 +183,7 @@ def criar_app(runtime: RuntimeNotificacoes | None = None) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
     ) -> NotificacoesListResponse:
         rt = _runtime()
-        itens = rt.historico.listar(
+        itens = await rt.historico.listar_async(
             tipo=tipo,
             severidade=severidade,
             correlation_id=correlation_id,

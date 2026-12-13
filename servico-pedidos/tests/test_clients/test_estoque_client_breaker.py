@@ -37,7 +37,7 @@ class FakeRpcError(grpc.aio.AioRpcError):
 @pytest.fixture
 def cliente(monkeypatch) -> EstoqueClient:
     """`EstoqueClient` com canal falso e circuito de 2 falhas / 60s."""
-    monkeypatch.setattr(grpc.aio, "insecure_channel", lambda target: MagicMock())
+    monkeypatch.setattr(grpc.aio, "insecure_channel", lambda target, **_kwargs: MagicMock())
     breaker = CircuitBreaker("estoque", falhas_limite=2, reset_segundos=60.0)
     return EstoqueClient(breaker=breaker)
 

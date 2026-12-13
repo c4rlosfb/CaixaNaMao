@@ -13,11 +13,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.clients.audit_client import AuditClient, get_audit_client
+from app.clients.circuit_breaker import CircuitBreaker
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
 from app.config import settings
 from app.db import dispose_engine
 from app.routers import admin, cotas, pedidos, produtos
-from app.telemetry import CorrelationMiddleware, configurar_logging
+from app.services.pedido_service import aguardar_publicacoes
+from app.telemetry import CorrelationMiddleware, configurar_logging, get_instance_id
 
 configurar_logging()
 logger = logging.getLogger(__name__)
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     audit: AuditClient = get_audit_client()
     yield
     logger.info("Encerrando servico-pedidos...")
+    await aguardar_publicacoes()
     await audit.close()
     await client.close()
     # Fecha o pool do SQLAlchemy (sem isso as conexões ficam até o processo morrer).
@@ -65,7 +68,7 @@ CORS_HEADERS = [
     "X-Request-ID",
     "X-Terminal-ID",
 ]
-CORS_EXPOSE_HEADERS = ["X-Correlation-ID", "X-Request-ID"]
+CORS_EXPOSE_HEADERS = ["X-Correlation-ID", "X-Request-ID", "X-Instance-ID"]
 
 
 def aplicar_cors(aplicacao: FastAPI, allow_origins: list[str] | None = None) -> None:
@@ -102,6 +105,19 @@ async def root():
 
 
 @app.get("/health", tags=["health"], summary="Health check")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "servico-pedidos"}
+async def health() -> dict[str, object]:
+    override = app.dependency_overrides.get(get_estoque_client)
+    estoque = override() if override is not None else get_estoque_client()
+    circuito = getattr(estoque, "circuito", None)
+    if not isinstance(circuito, CircuitBreaker):
+        circuito = get_estoque_client().circuito
+    return {
+        "status": "ok",
+        "service": "servico-pedidos",
+        "instance_id": get_instance_id(),
+        "circuit_breaker": {
+            "estado": circuito.estado.value,
+            "falhas_consecutivas": circuito.falhas_consecutivas,
+        },
+    }
 

@@ -217,3 +217,93 @@ def test_sqs_publica_correlation_id_e_request_id(monkeypatch) -> None:
     assert body["correlation_id"] == cid
     assert body["request_id"] == rid
     assert body["payload"]["pedido_id"] == str(pedido_id)
+
+
+@pytest.mark.asyncio
+async def test_replicas_health_circuit_breaker_e_instance_id(monkeypatch) -> None:
+    """Issue #92: /health expõe instance_id + circuit_breaker e header X-Instance-ID."""
+    import socket
+
+    from app.clients.circuit_breaker import CircuitBreaker
+    from app.clients.estoque_client import get_estoque_client
+
+    breaker = CircuitBreaker("estoque", falhas_limite=5, reset_segundos=30)
+    breaker.registrar_falha()
+    breaker.registrar_falha()
+
+    class StubComCircuito:
+        circuito = breaker
+
+    app.dependency_overrides[get_estoque_client] = lambda: StubComCircuito()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/health")
+        assert resp.status_code == 200
+        assert resp.headers["x-instance-id"] == socket.gethostname()
+        dados = resp.json()
+        assert dados["instance_id"] == socket.gethostname()
+        assert dados["circuit_breaker"] == {
+            "estado": "FECHADO",
+            "falhas_consecutivas": 2,
+        }
+    finally:
+        app.dependency_overrides.pop(get_estoque_client, None)
+
+
+def test_estoque_client_usa_dns_round_robin(monkeypatch) -> None:
+    """Issue #92: canal gRPC usa dns:///servico-estoque:50051 e round_robin."""
+    import grpc
+
+    from app.clients.estoque_client import GRPC_CHANNEL_OPTIONS, EstoqueClient
+    from app.config import settings
+
+    capturado: dict[str, object] = {}
+
+    def _fake_channel(target: str, options=None):
+        capturado["target"] = target
+        capturado["options"] = list(options or [])
+        return MagicMock()
+
+    monkeypatch.setattr(settings, "estoque_grpc_host", "servico-estoque")
+    monkeypatch.setattr(settings, "estoque_grpc_port", 50051)
+    monkeypatch.setattr(grpc.aio, "insecure_channel", _fake_channel)
+
+    cliente = EstoqueClient()
+    assert cliente.target == "dns:///servico-estoque:50051"
+    assert capturado["target"] == "dns:///servico-estoque:50051"
+    assert ("grpc.lb_policy_name", "round_robin") in GRPC_CHANNEL_OPTIONS
+    assert ("grpc.lb_policy_name", "round_robin") in capturado["options"]
+
+
+@pytest.mark.asyncio
+async def test_lifespan_aguarda_publicacoes_antes_de_fechar_grpc(monkeypatch) -> None:
+    """Issue #92: shutdown gracioso drena publicações SQS em voo antes de fechar gRPC."""
+    from app.main import lifespan
+
+    ordem: list[str] = []
+
+    async def _fake_aguardar() -> None:
+        ordem.append("aguardar_publicacoes")
+
+    class _FakeAudit:
+        async def close(self) -> None:
+            ordem.append("audit.close")
+
+    class _FakeGrpc:
+        async def close(self) -> None:
+            ordem.append("grpc.close")
+
+    async def _fake_dispose() -> None:
+        ordem.append("db.dispose")
+
+    monkeypatch.setattr("app.main.aguardar_publicacoes", _fake_aguardar)
+    monkeypatch.setattr("app.main.get_audit_client", lambda: _FakeAudit())
+    monkeypatch.setattr("app.main.get_estoque_client", lambda: _FakeGrpc())
+    monkeypatch.setattr("app.main.dispose_engine", _fake_dispose)
+
+    async with lifespan(app):
+        pass
+
+    assert ordem.index("aguardar_publicacoes") < ordem.index("grpc.close")
+    assert ordem == ["aguardar_publicacoes", "audit.close", "grpc.close", "db.dispose"]
+

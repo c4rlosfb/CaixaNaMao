@@ -24,13 +24,24 @@ async def _cliente(app) -> AsyncClient:
 
 
 async def test_health_liveness(session_factory, redis_fake):
+    import socket
+
+    from app.grpc_server.server import OPCOES_PADRAO
+
     app = criar_app_health(session_factory=session_factory, redis_client=redis_fake)
 
     async with await _cliente(app) as cliente:
         resposta = await cliente.get("/health")
 
     assert resposta.status_code == 200
-    assert resposta.json() == {"status": "ok", "servico": "servico-estoque"}
+    assert resposta.headers["x-instance-id"] == socket.gethostname()
+    assert resposta.json() == {
+        "status": "ok",
+        "servico": "servico-estoque",
+        "instance_id": socket.gethostname(),
+    }
+    assert ("grpc.max_connection_age_ms", 60_000) in OPCOES_PADRAO
+    assert ("grpc.max_connection_age_grace_ms", 5_000) in OPCOES_PADRAO
 
 
 async def test_ready_quando_dependencias_respondem(session_factory, redis_fake):
