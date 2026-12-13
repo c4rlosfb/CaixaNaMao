@@ -39,11 +39,16 @@ const state = {
   filaVendas: [],
   adminBarracas: [],
   adminCotas: [],
+  lojaBarracas: [],
   auditoriaPdv: [],
   auditoriaAdmin: [],
+  auditoriaLoja: [],
   sincronizando: false,
   syncReexecutar: false,
   pendentesDispositivo: 0,
+  modoFilaAsync: false,
+  enviandoAsync: false,
+  sseStreamsAtivos: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -162,8 +167,21 @@ function atualizarBarraStatus({ reRenderPdv = false } = {}) {
   if (avisoPdv) avisoPdv.classList.toggle("hidden", !offline);
   const avisoAuditPdv = $("aviso-offline-audit-pdv");
   const avisoAuditAdmin = $("aviso-offline-audit-admin");
+  const avisoAuditLoja = $("aviso-offline-audit-loja");
   if (avisoAuditPdv) avisoAuditPdv.classList.toggle("hidden", !offline);
   if (avisoAuditAdmin) avisoAuditAdmin.classList.toggle("hidden", !offline);
+  if (avisoAuditLoja) avisoAuditLoja.classList.toggle("hidden", !offline);
+
+  const chkAsync = $("chk-modo-fila-async");
+  const asyncHint = $("async-mode-hint");
+  if (chkAsync) chkAsync.disabled = offline;
+  if (asyncHint) {
+    asyncHint.textContent = offline
+      ? "Offline ativo: vendas usam Escrow local no IndexedDB"
+      : state.modoFilaAsync
+        ? "Ativo: POST /pedidos/async (202) · usa Saldo Central + SSE"
+        : "Online: POST /pedidos/async (202) sobre Saldo Central + SSE";
+  }
 
   const pendentes = state.filaVendas.filter((v) => v.status === "PENDENTE_SYNC" || v.status === "ERRO").length;
   const textoFila = `${pendentes} ${pendentes === 1 ? "venda na fila" : "vendas na fila"}`;
@@ -234,6 +252,7 @@ function atualizarBarraStatus({ reRenderPdv = false } = {}) {
 
 function iniciaisOperador(nome, role) {
   if (role === "ADMIN") return "AD";
+  if (role === "LOJA") return "LJ";
   const texto = String(nome || "OP").trim();
   const matchBarraca = texto.match(/barraca\s*0?(\d+)/i);
   if (matchBarraca) return `B${matchBarraca[1]}`;
@@ -247,8 +266,10 @@ function renderizarTelas() {
   const appShell = $("app-shell");
   const telaPdv = $("tela-pdv");
   const telaAdmin = $("tela-admin");
+  const telaLoja = $("tela-loja");
   const navPdv = $("nav-pdv");
   const navAdmin = $("nav-admin");
+  const navLoja = $("nav-loja");
   const badgeUser = $("badge-usuario");
   const opAuthSub = $("op-auth-sub");
   const opAvatar = $("op-avatar");
@@ -258,8 +279,10 @@ function renderizarTelas() {
   appShell.classList.add("hidden");
   telaPdv.classList.add("hidden");
   telaAdmin.classList.add("hidden");
+  if (telaLoja) telaLoja.classList.add("hidden");
   navPdv.classList.add("hidden");
   navAdmin.classList.add("hidden");
+  if (navLoja) navLoja.classList.add("hidden");
 
   if (!state.auth) {
     telaLogin.classList.remove("hidden");
@@ -275,9 +298,12 @@ function renderizarTelas() {
   btnSair.classList.remove("hidden");
   badgeUser.classList.remove("hidden");
 
-  const nomePrincipal =
-    state.auth.role === "ADMIN"
-      ? "ADMIN"
+  const isAdmin = state.auth.role === "ADMIN";
+  const isLoja = state.auth.role === "LOJA";
+  const nomePrincipal = isAdmin
+    ? "ADMIN"
+    : isLoja
+      ? state.auth.nome_loja || state.auth.login || "Minha Loja"
       : state.auth.nome_barraca || state.auth.login || "Barraca";
 
   if (opAvatar) opAvatar.textContent = iniciaisOperador(nomePrincipal, state.auth.role);
@@ -292,20 +318,29 @@ function renderizarTelas() {
     badgeUser.textContent = nomePrincipal;
     badgeUser.title = `Perfil: ${state.auth.role} | Login local`;
     if (opAuthSub) {
-      opAuthSub.textContent =
-        state.auth.role === "ADMIN" ? "Login Mestre" : `Operador: ${state.auth.login || "local"}`;
+      opAuthSub.textContent = isAdmin
+        ? "Login Mestre"
+        : isLoja
+          ? `Gestor Loja: ${state.auth.login || "local"}`
+          : `Operador: ${state.auth.login || "local"}`;
     }
   }
 
-  const isAdmin = state.auth.role === "ADMIN";
+  const ocultarPdvMeta = isAdmin || isLoja;
   const sbEnv = document.querySelector(".sb-env-wrap");
   const badgeFila = $("badge-fila-sync");
-  if (sbEnv) sbEnv.classList.toggle("hidden", isAdmin);
-  if (badgeFila) badgeFila.classList.toggle("hidden", isAdmin);
+  if (sbEnv) sbEnv.classList.toggle("hidden", ocultarPdvMeta);
+  if (badgeFila) badgeFila.classList.toggle("hidden", ocultarPdvMeta);
 
   if (isAdmin) {
     navAdmin.classList.remove("hidden");
     telaAdmin.classList.remove("hidden");
+    atualizarBarraStatus();
+  } else if (isLoja) {
+    if (navLoja) navLoja.classList.remove("hidden");
+    if (telaLoja) telaLoja.classList.remove("hidden");
+    const elLojaTitulo = $("loja-titulo");
+    if (elLojaTitulo) elLojaTitulo.textContent = `Minhas Barracas — ${nomePrincipal}`;
     atualizarBarraStatus();
   } else {
     navPdv.classList.remove("hidden");
@@ -335,10 +370,46 @@ function iconeProdutoSvg(nome) {
   };
 }
 
+function isModoFilaAsyncAtivo() {
+  return Boolean(state.modoFilaAsync && !isOffline());
+}
+
+function reconciliarCarrinhoComModoAtual() {
+  if (!state.carrinho.size) return;
+  const asyncAtivo = isModoFilaAsyncAtivo();
+  let ajustados = 0;
+
+  for (const [itemId, entry] of Array.from(state.carrinho.entries())) {
+    const item = state.catalogo.find((i) => i.item_id === itemId);
+    const limite = item
+      ? asyncAtivo
+        ? Number(item.saldo_geral_conhecido ?? 0)
+        : Number(item.cota_local_disponivel || 0)
+      : 0;
+    if (limite <= 0) {
+      state.carrinho.delete(itemId);
+      ajustados += 1;
+    } else if (entry.quantidade > limite) {
+      entry.quantidade = limite;
+      ajustados += 1;
+    }
+  }
+
+  if (ajustados > 0) {
+    toast(
+      asyncAtivo
+        ? "Comanda ajustada ao saldo central disponível para o modo fila SQS."
+        : "Comanda ajustada à cota local Escrow disponível.",
+      "info"
+    );
+  }
+}
+
 function renderizarCatalogo() {
   const container = $("pdv-catalogo");
   const resumoEl = $("pdv-catalogo-resumo");
   const offline = isOffline();
+  const asyncAtivo = isModoFilaAsyncAtivo();
 
   if (!state.catalogo.length) {
     if (resumoEl) resumoEl.textContent = "0 produtos cadastrados";
@@ -347,25 +418,52 @@ function renderizarCatalogo() {
   }
 
   const totalLocal = state.catalogo.reduce((acc, i) => acc + Number(i.cota_local_disponivel || 0), 0);
+  const totalCentral = state.catalogo.reduce((acc, i) => acc + Number(i.saldo_geral_conhecido ?? 0), 0);
   if (resumoEl) {
     resumoEl.textContent = offline
       ? `Operação local ativa · ${totalLocal} un em cota`
-      : `${state.catalogo.length} produtos cadastrados · toque para lançar`;
+      : asyncAtivo
+        ? `Modo Fila SQS ativo · ${totalCentral} un no saldo central`
+        : `${state.catalogo.length} produtos cadastrados · toque para lançar`;
   }
 
   container.innerHTML = state.catalogo
     .map((item) => {
       const noCarrinho = state.carrinho.get(item.item_id)?.quantidade || 0;
-      const cotaRestante = Math.max(0, Number(item.cota_local_disponivel || 0) - noCarrinho);
-      const saldoCentral = Number(item.saldo_geral_conhecido ?? 0);
+      const cotaBase = Number(item.cota_local_disponivel || 0);
+      const saldoCentralBase = Number(item.saldo_geral_conhecido ?? 0);
+      const cotaRestante = asyncAtivo ? cotaBase : Math.max(0, cotaBase - noCarrinho);
+      const saldoCentral = asyncAtivo ? Math.max(0, saldoCentralBase - noCarrinho) : saldoCentralBase;
+      const disponivelNoModo = asyncAtivo ? saldoCentral : cotaRestante;
       const totalRef = cotaRestante + saldoCentral;
-      const pctBar = totalRef > 0 ? Math.min(100, Math.round((cotaRestante / totalRef) * 100)) : 0;
-      const classeZero = cotaRestante <= 0 ? "sem-cota" : "";
-      const classeValor = cotaRestante > 0 ? "ok" : "zero";
+      const pctBar = totalRef > 0 ? Math.min(100, Math.round((disponivelNoModo / totalRef) * 100)) : 0;
+      const classeZero = disponivelNoModo <= 0 ? "sem-cota" : "";
+      const classeValorCota = cotaRestante > 0 ? "ok" : "zero";
+      const classeValorCentral = asyncAtivo ? (saldoCentral > 0 ? "ok" : "zero") : "central";
       const icone = iconeProdutoSvg(item.nome);
 
       let acaoHtml = "";
-      if (cotaRestante > 0) {
+      if (asyncAtivo) {
+        if (saldoCentral > 0) {
+          acaoHtml = `
+            <button type="button" class="btn-card-add btn-add-item" data-item-id="${esc(item.item_id)}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              Adicionar (Fila SQS)
+            </button>`;
+        } else {
+          acaoHtml = `
+            <button type="button" class="btn-off-locked" disabled>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+              ${cotaRestante > 0 ? "Sem saldo central (use cota Escrow)" : "Sem saldo central disponível"}
+            </button>`;
+        }
+      } else if (cotaRestante > 0) {
         acaoHtml = `
           <button type="button" class="btn-card-add btn-add-item" data-item-id="${esc(item.item_id)}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -405,17 +503,17 @@ function renderizarCatalogo() {
                 <p class="prod-desc">${esc(item.descricao || "Produto da barraca")}</p>
               </div>
             </div>
-            <span class="prod-price ${cotaRestante <= 0 ? "muted" : ""} mono">${moeda(item.preco)}</span>
+            <span class="prod-price ${disponivelNoModo <= 0 ? "muted" : ""} mono">${moeda(item.preco)}</span>
           </div>
           <div class="quota-box">
             <div class="quota-cols">
               <div>
                 <span class="q-lbl">Cota Local</span>
-                <span class="q-val ${classeValor} num">${cotaRestante} un</span>
+                <span class="q-val ${classeValorCota} num">${cotaRestante} un</span>
               </div>
               <div>
                 <span class="q-lbl">Saldo Central</span>
-                <span class="q-val central num">${saldoCentral} un</span>
+                <span class="q-val ${classeValorCentral} num">${saldoCentral} un</span>
               </div>
             </div>
             <div class="q-track"><div class="q-fill" style="width:${pctBar}%;"></div></div>
@@ -436,10 +534,23 @@ function renderizarCarrinho() {
   const btnConfirmar = $("btn-confirmar-venda");
   const btnConfirmarLbl = $("btn-confirmar-venda-label");
   const offline = isOffline();
+  const asyncAtivo = isModoFilaAsyncAtivo();
 
   const numComanda = String(state.filaVendas.length + 1).padStart(2, "0");
-  if (comandaBadge) comandaBadge.textContent = offline ? `Offline · #${numComanda}` : `Comanda #${numComanda}`;
-  if (btnConfirmarLbl) btnConfirmarLbl.textContent = offline ? "Confirmar Venda Offline" : "Confirmar Venda";
+  if (comandaBadge) {
+    comandaBadge.textContent = offline
+      ? `Offline · #${numComanda}`
+      : asyncAtivo
+        ? `Fila SQS · #${numComanda}`
+        : `Comanda #${numComanda}`;
+  }
+  if (btnConfirmarLbl) {
+    btnConfirmarLbl.textContent = offline
+      ? "Confirmar Venda Offline"
+      : asyncAtivo
+        ? "Enfileirar Venda (202 Async)"
+        : "Confirmar Venda";
+  }
 
   const itens = Array.from(state.carrinho.values());
   if (!itens.length) {
@@ -456,7 +567,13 @@ function renderizarCarrinho() {
     totalEl.textContent = moeda(0);
     if (totalLbl) totalLbl.textContent = "Total (0 itens)";
     if (quotaImpact) {
-      quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : "Abate da cota local"}</span><span>0 un</span>`;
+      quotaImpact.innerHTML = `<span>${
+        offline
+          ? "Salva localmente no IndexedDB"
+          : asyncAtivo
+            ? "Envia para fila SQS (abate saldo central)"
+            : "Abate da cota local"
+      }</span><span>0 un</span>`;
     }
     btnConfirmar.disabled = true;
     return;
@@ -491,11 +608,17 @@ function renderizarCarrinho() {
   totalEl.textContent = moeda(total);
   if (totalLbl) totalLbl.textContent = `Total (${totalUnidades} ${totalUnidades === 1 ? "item" : "itens"})`;
   if (quotaImpact) {
-    const totalCotaDisp = state.catalogo.reduce((acc, i) => acc + Number(i.cota_local_disponivel || 0), 0);
-    const restante = Math.max(0, totalCotaDisp - totalUnidades);
-    quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : `Abate ${totalUnidades} un da cota local`}</span><span>Restarão ${restante} un</span>`;
+    if (asyncAtivo) {
+      const totalCentralDisp = state.catalogo.reduce((acc, i) => acc + Number(i.saldo_geral_conhecido ?? 0), 0);
+      const restanteCentral = Math.max(0, totalCentralDisp - totalUnidades);
+      quotaImpact.innerHTML = `<span>Abate ${totalUnidades} un do saldo central (SQS)</span><span>Restarão ${restanteCentral} un</span>`;
+    } else {
+      const totalCotaDisp = state.catalogo.reduce((acc, i) => acc + Number(i.cota_local_disponivel || 0), 0);
+      const restante = Math.max(0, totalCotaDisp - totalUnidades);
+      quotaImpact.innerHTML = `<span>${offline ? "Salva localmente no IndexedDB" : `Abate ${totalUnidades} un da cota local`}</span><span>Restarão ${restante} un</span>`;
+    }
   }
-  btnConfirmar.disabled = false;
+  btnConfirmar.disabled = Boolean(state.enviandoAsync);
 }
 
 function badgeStatusVenda(status) {
@@ -621,6 +744,122 @@ async function sincronizarCatalogoECotasOnline() {
   renderizarCarrinho();
 }
 
+function atualizarPainelPedidoAsync({ status, pedidoId, correlationId, origem = "SSE", detalhe = "" }) {
+  const painel = $("painel-pedido-async");
+  const elStatus = $("async-pedido-status");
+  const elCanal = $("async-pedido-canal");
+  const elDetalhe = $("async-pedido-detalhe");
+  if (!painel) return;
+  painel.classList.remove("hidden");
+  if (elStatus) elStatus.textContent = status;
+  if (elCanal) elCanal.textContent = String(origem || "SSE").toUpperCase();
+  if (elDetalhe) {
+    const pid = pedidoId ? `ID ${String(pedidoId).slice(0, 8)}…` : "";
+    const cid = correlationId ? ` · CID ${String(correlationId).slice(0, 8)}…` : "";
+    const extra = detalhe ? ` · ${detalhe}` : "";
+    elDetalhe.textContent = `${pid}${cid}${extra}`;
+  }
+}
+
+async function confirmarVendaAssincrona(itens) {
+  if (state.enviandoAsync) return;
+  state.enviandoAsync = true;
+  const btnConfirmar = $("btn-confirmar-venda");
+  if (btnConfirmar) btnConfirmar.disabled = true;
+
+  const itensSnapshot = itens.map((i) => ({
+    item_id: i.item_id,
+    nome: i.nome,
+    preco: Number(i.preco_unitario),
+    quantidade: Number(i.quantidade),
+  }));
+  const itensPayload = itens.map((i) => ({
+    item_id: i.item_id,
+    quantidade: i.quantidade,
+    preco_unitario: i.preco_unitario.toFixed(2),
+  }));
+
+  try {
+    const resp = await api.criarPedidoAsync(itensPayload);
+    const dados = resp.data || {};
+    const pedidoId = dados.pedido_id;
+    const cid = dados.correlation_id || resp.correlationId;
+
+    state.carrinho.clear();
+    renderizarCatalogo();
+    renderizarCarrinho();
+
+    atualizarPainelPedidoAsync({
+      status: "ENFILEIRADO (202 Accepted)",
+      pedidoId,
+      correlationId: cid,
+      origem: "SQS",
+      detalhe: "Aguardando réplica consumidora…",
+    });
+    toast(`Pedido enfileirado (202 Accepted) — ID ${String(pedidoId || "").slice(0, 8)}`, "info");
+
+    if (!pedidoId) return;
+
+    const fecharStream = await api.abrirStreamPedidoEventos(pedidoId, {
+      onStatus: (ev) => {
+        atualizarPainelPedidoAsync({
+          status: `${ev.status || "ENFILEIRADO"} (202 Accepted)`,
+          pedidoId,
+          correlationId: ev.correlation_id || cid,
+          origem: ev.origem || "SSE",
+          detalhe: "Processando na fila SQS…",
+        });
+      },
+      onTerminal: async (ev) => {
+        state.sseStreamsAtivos.delete(fecharStream);
+        const st = String(ev.status || "CONFIRMADO").toUpperCase();
+        atualizarPainelPedidoAsync({
+          status: st,
+          pedidoId,
+          correlationId: ev.correlation_id || cid,
+          origem: ev.origem || "SSE",
+          detalhe: ev.erro ? ev.erro : ev.total ? `Total ${moeda(ev.total)}` : "Processado pela réplica",
+        });
+        if (st === "CONFIRMADO") {
+          toast(`Pedido ${String(pedidoId).slice(0, 8)} CONFIRMADO via ${String(ev.origem || "SSE").toUpperCase()}!`, "success");
+          await sincronizarCatalogoECotasOnline().catch(() => {});
+        } else {
+          await sincronizarCatalogoECotasOnline().catch(() => {});
+          if (state.carrinho.size === 0) {
+            for (const snap of itensSnapshot) {
+              state.carrinho.set(snap.item_id, { ...snap });
+            }
+            reconciliarCarrinhoComModoAtual();
+            renderizarCatalogo();
+            renderizarCarrinho();
+          }
+          toast(
+            `Pedido ${String(pedidoId).slice(0, 8)} terminou com status ${st}${ev.erro ? `: ${ev.erro}` : ""}. Comanda restaurada para revisão.`,
+            "error"
+          );
+        }
+      },
+      onErro: (msg) => {
+        state.sseStreamsAtivos.delete(fecharStream);
+        atualizarPainelPedidoAsync({
+          status: "AGUARDANDO CONFIRMAÇÃO",
+          pedidoId,
+          correlationId: cid,
+          origem: "POLLING",
+          detalhe: msg,
+        });
+        toast(msg, "warning");
+      },
+    });
+    state.sseStreamsAtivos.add(fecharStream);
+  } catch (err) {
+    toast(`Falha ao enfileirar pedido assíncrono: ${err.message || "Erro desconhecido"}`, "error");
+  } finally {
+    state.enviandoAsync = false;
+    renderizarCarrinho();
+  }
+}
+
 async function confirmarVendaLocal() {
   if (!state.auth || !state.carrinho.size) return;
   const itens = Array.from(state.carrinho.values()).map((i) => ({
@@ -629,6 +868,12 @@ async function confirmarVendaLocal() {
     quantidade: Number(i.quantidade),
     preco_unitario: Number(i.preco),
   }));
+
+  if (state.modoFilaAsync && !isOffline()) {
+    await confirmarVendaAssincrona(itens);
+    return;
+  }
+
   const total = itens.reduce((acc, it) => acc + it.quantidade * it.preco_unitario, 0);
 
   try {
@@ -791,17 +1036,32 @@ async function encerrarSessaoLocal({ motivo = null } = {}) {
   fecharModalDevolverCota();
   await limparSessaoAuth();
   limparEstadoPkce();
+  for (const fechar of Array.from(state.sseStreamsAtivos)) {
+    try {
+      fechar();
+    } catch {
+      // ignore
+    }
+  }
+  state.sseStreamsAtivos.clear();
+  const painelAsync = $("painel-pedido-async");
+  if (painelAsync) painelAsync.classList.add("hidden");
+
   state.auth = null;
   state.catalogo = [];
   state.filaVendas = [];
+  state.lojaBarracas = [];
   state.auditoriaPdv = [];
   state.auditoriaAdmin = [];
+  state.auditoriaLoja = [];
   state.syncReexecutar = false;
   state.carrinho.clear();
   const tbPdv = $("tabela-audit-pdv");
   const tbAdmin = $("tabela-audit-admin");
+  const tbLoja = $("tabela-audit-loja");
   if (tbPdv) tbPdv.innerHTML = "";
   if (tbAdmin) tbAdmin.innerHTML = "";
+  if (tbLoja) tbLoja.innerHTML = "";
   configurarClienteApi({ token: null, refreshToken: null });
   await atualizarPendentesLogin();
   renderizarTelas();
@@ -1048,6 +1308,7 @@ async function alternarModoOffline() {
   state.modoOfflineForcado = !state.modoOfflineForcado;
   await setSessaoValor("modo_offline_forcado", state.modoOfflineForcado);
   configurarClienteApi({ modoOfflineForcado: state.modoOfflineForcado });
+  reconciliarCarrinhoComModoAtual();
   atualizarBarraStatus({ reRenderPdv: true });
   if (!isOffline() && state.auth?.role === "BARRACA") {
     sincronizarFilaAgora({ silencioso: true });
@@ -1060,7 +1321,12 @@ function adicionarUnidadeCarrinho(itemId) {
 
   const atual = state.carrinho.get(itemId);
   const qtdAtual = atual ? atual.quantidade : 0;
-  if (qtdAtual >= Number(item.cota_local_disponivel || 0)) {
+  if (isModoFilaAsyncAtivo()) {
+    if (qtdAtual >= Number(item.saldo_geral_conhecido ?? 0)) {
+      toast("Limite do saldo central disponível atingido para este item.", "warning");
+      return;
+    }
+  } else if (qtdAtual >= Number(item.cota_local_disponivel || 0)) {
     toast("Limite da cota local atingido para este item.", "warning");
     return;
   }
@@ -1088,6 +1354,7 @@ function bindEventos() {
   });
 
   window.addEventListener("offline", () => {
+    reconciliarCarrinhoComModoAtual();
     atualizarBarraStatus({ reRenderPdv: true });
     toast("Sem internet — operando em Modo Offline com cota local.", "warning");
   });
@@ -1159,12 +1426,18 @@ function bindEventos() {
       });
 
       let nomeBarraca = data.nome_barraca || data.nome || "";
-      if (!nomeBarraca && data.role === "BARRACA") {
+      let nomeLoja = data.nome_loja || "";
+      if ((!nomeBarraca && data.role === "BARRACA") || (!nomeLoja && data.role === "LOJA")) {
         try {
           const meResp = await api.getMe();
-          nomeBarraca = meResp.data?.barraca_nome || meResp.data?.nome || login;
+          if (data.role === "BARRACA") {
+            nomeBarraca = meResp.data?.barraca_nome || meResp.data?.nome || login;
+          } else if (data.role === "LOJA") {
+            nomeLoja = meResp.data?.nome_loja || meResp.data?.nome || login;
+          }
         } catch {
-          nomeBarraca = login;
+          if (data.role === "BARRACA") nomeBarraca = login;
+          if (data.role === "LOJA") nomeLoja = login;
         }
       }
 
@@ -1173,9 +1446,11 @@ function bindEventos() {
         refresh_token: data.refresh_token || null,
         role: data.role,
         barraca_id: data.barraca_id || null,
+        loja_id: data.loja_id || null,
+        nome_loja: nomeLoja || (data.role === "LOJA" ? login : null),
         nome_barraca: nomeBarraca || (data.role === "ADMIN" ? "Login Mestre (ADMIN)" : login),
         login,
-        actor_nome: data.actor_nome || data.nome || nomeBarraca || login,
+        actor_nome: data.actor_nome || data.nome || nomeLoja || nomeBarraca || login,
         actor_email: data.actor_email || data.email || null,
         oauth_provider: data.oauth_provider || null,
         auth_method: data.auth_method || "password",
@@ -1185,12 +1460,19 @@ function bindEventos() {
       if (state.auth.role === "ADMIN") {
         state.filaVendas = [];
         await carregarBarracasAdmin();
+      } else if (state.auth.role === "LOJA") {
+        state.filaVendas = [];
+        await carregarBarracasLoja();
       } else {
         state.filaVendas = await listarFilaVendas(state.auth.barraca_id);
         await sincronizarCatalogoECotasOnline();
       }
       renderizarTelas();
-      toast(`Bem-vindo(a), ${state.auth.nome_barraca}!`, "success");
+      const saudacao =
+        state.auth.role === "LOJA"
+          ? state.auth.nome_loja || login
+          : state.auth.nome_barraca || login;
+      toast(`Bem-vindo(a), ${saudacao}!`, "success");
     } catch (err) {
       toast(`Falha no login: ${err.message}`, "error");
     }
@@ -1412,6 +1694,114 @@ function bindEventos() {
       }
     }
   });
+
+  // Toggle Modo Fila Assíncrona (SQS + SSE — Issue #97)
+  const chkAsync = $("chk-modo-fila-async");
+  if (chkAsync) {
+    chkAsync.addEventListener("change", async (e) => {
+      state.modoFilaAsync = Boolean(e.target.checked);
+      await setSessaoValor("modo_fila_async", state.modoFilaAsync);
+      reconciliarCarrinhoComModoAtual();
+      atualizarBarraStatus({ reRenderPdv: true });
+      toast(
+        state.modoFilaAsync
+          ? "Modo Fila Assíncrona (202 Accepted + SSE) ativado — vendas debitam o saldo central."
+          : "Modo padrão (Escrow / Sync automático) restaurado.",
+        "info"
+      );
+    });
+  }
+
+  // Navegação e ações do Perfil LOJA (Issue #97)
+  const alternarAbaLoja = (aba) => {
+    const tabB = $("tab-loja-barracas");
+    const tabA = $("tab-loja-auditoria");
+    const paneB = $("loja-pane-barracas");
+    const paneA = $("loja-pane-auditoria");
+    if (tabB) tabB.classList.toggle("active", aba === "barracas");
+    if (tabA) tabA.classList.toggle("active", aba === "auditoria");
+    if (paneB) paneB.classList.toggle("hidden", aba !== "barracas");
+    if (paneA) paneA.classList.toggle("hidden", aba !== "auditoria");
+  };
+
+  $("tab-loja-barracas")?.addEventListener("click", () => {
+    alternarAbaLoja("barracas");
+    carregarBarracasLoja();
+  });
+
+  $("tab-loja-auditoria")?.addEventListener("click", () => {
+    alternarAbaLoja("auditoria");
+    carregarAuditoria("loja");
+  });
+
+  $("btn-loja-recarregar-barracas")?.addEventListener("click", carregarBarracasLoja);
+  $("btn-audit-loja-atualizar")?.addEventListener("click", () => carregarAuditoria("loja"));
+  $("btn-audit-loja-filtrar")?.addEventListener("click", () => carregarAuditoria("loja"));
+
+  $("form-loja-criar-barraca")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nome = $("loja-nova-barraca-nome").value.trim();
+    const login = $("loja-nova-barraca-login").value.trim();
+    const senha = $("loja-nova-barraca-senha").value;
+    try {
+      await api.lojaCriarBarraca({ nome, login, senha });
+      $("form-loja-criar-barraca").reset();
+      await carregarBarracasLoja();
+      toast(`Barraca "${nome}" criada na sua loja!`, "success");
+    } catch (err) {
+      toast(`Erro ao criar barraca: ${err.message}`, "error");
+    }
+  });
+
+  $("tabela-loja-barracas")?.addEventListener("click", async (e) => {
+    const btnToggle = e.target.closest(".btn-loja-toggle-barraca");
+    if (!btnToggle) return;
+    const novaAtiva = btnToggle.dataset.ativa !== "1";
+    try {
+      await api.lojaAtualizarBarraca(btnToggle.dataset.id, { ativa: novaAtiva });
+      await carregarBarracasLoja();
+      toast("Status da barraca atualizado na loja.", "success");
+    } catch (err) {
+      toast(`Erro ao atualizar barraca: ${err.message}`, "error");
+    }
+  });
+}
+
+/* --- Funcoes LOJA (Hierarquia 3 Níveis — Issue #97) --- */
+async function carregarBarracasLoja() {
+  try {
+    const resp = await api.lojaListarBarracas();
+    state.lojaBarracas = Array.isArray(resp.data) ? resp.data : [];
+    renderizarBarracasLoja();
+  } catch (err) {
+    toast(`Falha ao listar barracas da loja: ${err.message}`, "error");
+  }
+}
+
+function renderizarBarracasLoja() {
+  const tbody = $("tabela-loja-barracas");
+  if (!tbody) return;
+  if (!state.lojaBarracas.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;">Nenhuma barraca cadastrada nesta loja.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.lojaBarracas
+    .map(
+      (b) => `
+      <tr>
+        <td><strong>${esc(b.nome)}</strong></td>
+        <td class="mono">${esc(b.login || "-")}</td>
+        <td class="mono">${esc(String(b.id).slice(0, 8))}…</td>
+        <td>${b.ativa ? '<span class="st-badge ok"><span class="st-dot"></span>Ativa</span>' : '<span class="st-badge err"><span class="st-dot"></span>Inativa</span>'}</td>
+        <td>
+          <button type="button" class="btn btn-outline btn-sm btn-loja-toggle-barraca" data-id="${esc(b.id)}" data-ativa="${b.ativa ? "1" : "0"}">
+            ${b.ativa ? "Desativar" : "Reativar"}
+          </button>
+        </td>
+      </tr>
+    `
+    )
+    .join("");
 }
 
 /* --- OAuth 2.0 (PKCE S256) e Painel de Auditoria (Issue #64) --- */
@@ -1559,7 +1949,13 @@ async function processarCallbackOAuthSePresente() {
 }
 
 function renderizarTabelaAuditoria(escopo, itens) {
-  const tbody = $(escopo === "admin" ? "tabela-audit-admin" : "tabela-audit-pdv");
+  const tbody = $(
+    escopo === "admin"
+      ? "tabela-audit-admin"
+      : escopo === "loja"
+        ? "tabela-audit-loja"
+        : "tabela-audit-pdv"
+  );
   if (!tbody) return;
 
   if (!itens.length) {
@@ -1623,7 +2019,13 @@ function renderizarTabelaAuditoria(escopo, itens) {
 
 async function carregarAuditoria(escopo) {
   if (!state.auth) return;
-  const tbody = $(escopo === "admin" ? "tabela-audit-admin" : "tabela-audit-pdv");
+  const tbody = $(
+    escopo === "admin"
+      ? "tabela-audit-admin"
+      : escopo === "loja"
+        ? "tabela-audit-loja"
+        : "tabela-audit-pdv"
+  );
   if (isOffline()) {
     if (tbody) {
       tbody.innerHTML = `<tr><td colspan="7" style="color:var(--text-dim);">Dispositivo em Modo Offline — reconecte para consultar a trilha de auditoria.</td></tr>`;
@@ -1632,7 +2034,7 @@ async function carregarAuditoria(escopo) {
     return;
   }
 
-  const prefixo = escopo === "admin" ? "audit-admin" : "audit-pdv";
+  const prefixo = escopo === "admin" ? "audit-admin" : escopo === "loja" ? "audit-loja" : "audit-pdv";
   const correlationIdFiltro = ($(`${prefixo}-filtro-cid`)?.value || "").trim();
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (correlationIdFiltro && !state.modoDemoLocal && !uuidRegex.test(correlationIdFiltro)) {
@@ -1653,6 +2055,8 @@ async function carregarAuditoria(escopo) {
     const itens = Array.isArray(dados) ? dados : Array.isArray(dados?.itens) ? dados.itens : Array.isArray(dados?.items) ? dados.items : [];
     if (escopo === "admin") {
       state.auditoriaAdmin = itens;
+    } else if (escopo === "loja") {
+      state.auditoriaLoja = itens;
     } else {
       state.auditoriaPdv = itens;
     }
@@ -1670,6 +2074,7 @@ async function inicializar() {
   state.terminalId = await obterOuCriarTerminalId();
   state.modoOfflineForcado = Boolean(await getSessaoValor("modo_offline_forcado", false));
   state.modoDemoLocal = Boolean(await getSessaoValor("modo_demo_local", false));
+  state.modoFilaAsync = Boolean(await getSessaoValor("modo_fila_async", false));
   state.auth = await getSessaoValor("auth", null);
   state.catalogo = await listarCatalogoCotas();
   state.filaVendas = state.auth?.barraca_id ? await listarFilaVendas(state.auth.barraca_id) : [];
@@ -1679,6 +2084,8 @@ async function inicializar() {
 
   $("input-api-url").value = await getApiBaseUrl();
   $("chk-modo-demo").checked = state.modoDemoLocal;
+  const chkAsync = $("chk-modo-fila-async");
+  if (chkAsync) chkAsync.checked = state.modoFilaAsync;
 
   configurarClienteApi({
     modoOfflineForcado: state.modoOfflineForcado,
@@ -1700,6 +2107,8 @@ async function inicializar() {
   if (state.auth && !isOffline()) {
     if (state.auth.role === "ADMIN") {
       carregarBarracasAdmin();
+    } else if (state.auth.role === "LOJA") {
+      carregarBarracasLoja();
     } else {
       sincronizarCatalogoECotasOnline().catch(() => {});
     }

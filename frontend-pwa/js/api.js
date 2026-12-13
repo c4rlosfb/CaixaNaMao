@@ -282,6 +282,131 @@ export const api = {
     request("POST", "/estoque/cotas/devolver", { terminal_id: terminalId, itens }, { idempotencyKey: gerarUUID() }),
   sincronizarVendasOffline: (payload) =>
     request("POST", "/pedidos/sincronizar-offline", payload, { idempotencyKey: gerarUUID() }),
+  criarPedidoAsync: (itens, idempotencyKey = gerarUUID()) =>
+    request("POST", "/pedidos/async", { itens }, { idempotencyKey }),
+  consultarPedido: (pedidoId) => request("GET", `/pedidos/${encodeURIComponent(pedidoId)}`),
+  abrirStreamPedidoEventos: async (pedidoId, { onStatus, onTerminal, onErro } = {}) => {
+    let encerrado = false;
+    let source = null;
+    let pollTimer = null;
+
+    const fechar = () => {
+      encerrado = true;
+      if (source) {
+        try {
+          source.close();
+        } catch {
+          // ignore
+        }
+        source = null;
+      }
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const iniciarPollingFallback = (tentativa = 0) => {
+      if (encerrado) return;
+      if (tentativa >= 20) {
+        fechar();
+        onErro?.("Tempo limite aguardando confirmação do pedido na fila SQS.");
+        return;
+      }
+      pollTimer = setTimeout(async () => {
+        if (encerrado) return;
+        try {
+          const resp = await request("GET", `/pedidos/${encodeURIComponent(pedidoId)}`);
+          const dados = resp?.data || {};
+          if (dados.status && dados.status !== "ENFILEIRADO") {
+            fechar();
+            onTerminal?.({ ...dados, pedido_id: dados.id || pedidoId, origem: "polling" });
+            return;
+          }
+        } catch (err) {
+          if (err?.status && err.status !== 404) {
+            fechar();
+            onErro?.(err.message || "Falha ao consultar status do pedido.");
+            return;
+          }
+        }
+        iniciarPollingFallback(tentativa + 1);
+      }, 1000);
+    };
+
+    if (estadoRede.modoDemoLocal) {
+      onStatus?.({ pedido_id: pedidoId, status: "ENFILEIRADO", origem: "sse" });
+      pollTimer = setTimeout(async () => {
+        if (encerrado) return;
+        try {
+          const resp = await request("GET", `/pedidos/${encodeURIComponent(pedidoId)}`);
+          const dados = resp?.data || {};
+          fechar();
+          onTerminal?.({ ...dados, pedido_id: dados.id || pedidoId, origem: "sse" });
+        } catch (err) {
+          fechar();
+          onErro?.(err?.message || "Falha ao confirmar pedido assíncrono (Demo).");
+        }
+      }, 650);
+      return fechar;
+    }
+
+    if (typeof EventSource === "undefined") {
+      iniciarPollingFallback(0);
+      return fechar;
+    }
+
+    const baseUrl = await getApiBaseUrl();
+    const qs = new URLSearchParams();
+    if (estadoRede.token) {
+      qs.set("access_token", estadoRede.token);
+    }
+    const url = `${baseUrl}/pedidos/${encodeURIComponent(pedidoId)}/eventos${qs.toString() ? `?${qs.toString()}` : ""}`;
+    source = new EventSource(url);
+
+    source.addEventListener("status", (ev) => {
+      if (encerrado) return;
+      try {
+        onStatus?.({ ...JSON.parse(ev.data), origem: "sse" });
+      } catch {
+        onStatus?.({ pedido_id: pedidoId, status: "ENFILEIRADO", origem: "sse" });
+      }
+    });
+
+    source.addEventListener("pedido", (ev) => {
+      if (encerrado) return;
+      fechar();
+      try {
+        onTerminal?.({ ...JSON.parse(ev.data), origem: "sse" });
+      } catch {
+        onTerminal?.({ pedido_id: pedidoId, status: "CONFIRMADO", origem: "sse" });
+      }
+    });
+
+    source.addEventListener("timeout", () => {
+      if (encerrado) return;
+      if (source) {
+        source.close();
+        source = null;
+      }
+      iniciarPollingFallback(0);
+    });
+
+    source.onerror = () => {
+      if (encerrado) return;
+      if (source) {
+        source.close();
+        source = null;
+      }
+      iniciarPollingFallback(0);
+    };
+
+    return fechar;
+  },
+  lojaListarBarracas: () => request("GET", "/auth/loja/barracas"),
+  lojaCriarBarraca: (payload) => request("POST", "/auth/loja/barracas", payload),
+  lojaAtualizarBarraca: (barracaId, payload) =>
+    request("PATCH", `/auth/loja/barracas/${encodeURIComponent(barracaId)}`, payload),
   adminListarBarracas: () => request("GET", "/auth/admin/barracas"),
   adminCriarBarraca: (payload) => request("POST", "/auth/admin/barracas", payload),
   adminAlterarStatusBarraca: (barracaId, ativa) =>

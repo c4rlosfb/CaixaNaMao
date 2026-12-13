@@ -167,6 +167,7 @@
               <span class="quick-lbl">Preencher:</span>
               <button type="button" class="q-chip mono" data-demo-login="barraca01" data-demo-pass="123456">barraca01</button>
               <button type="button" class="q-chip mono" data-demo-login="barraca02" data-demo-pass="123456">barraca02</button>
+              <button type="button" class="q-chip mono" data-demo-login="loja" data-demo-pass="loja123">loja</button>
               <button type="button" class="q-chip mono" data-demo-login="admin" data-demo-pass="admin123">admin</button>
             </div>
           </div>
@@ -222,6 +223,29 @@
                 <line x1="16" y1="17" x2="8" y2="17"></line>
               </svg>
               Auditoria de Ações
+            </button>
+          </nav>
+        </div>
+
+        <!-- Navegação LOJA (Hierarquia 3 Níveis — Issue #90 / #97) -->
+        <div id="nav-loja" class="sb-section hidden">
+          <div class="sb-kicker">Gestão da Loja</div>
+          <nav class="nav-list">
+            <button id="tab-loja-barracas" type="button" class="nav-item active">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                <polyline points="9 22 9 12 15 12 15 22"></polyline>
+              </svg>
+              Minhas Barracas
+            </button>
+            <button id="tab-loja-auditoria" type="button" class="nav-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              Auditoria da Loja
             </button>
           </nav>
         </div>
@@ -440,12 +464,34 @@
                     <span>Abate imediato</span>
                   </div>
 
+                  <!-- Toggle opcional: Modo Fila Assíncrona (202 Accepted + SSE — Issue #97) -->
+                  <div class="demo-panel" style="margin:10px 0;">
+                    <label class="demo-row" for="chk-modo-fila-async">
+                      <div>
+                        <div class="demo-title">Modo Fila Assíncrona (SQS)</div>
+                        <div id="async-mode-hint" class="demo-hint">Online: POST /pedidos/async (202) + SSE em tempo real</div>
+                      </div>
+                      <span class="toggle-switch">
+                        <input id="chk-modo-fila-async" type="checkbox" />
+                        <span class="toggle-track"><span class="toggle-knob"></span></span>
+                      </span>
+                    </label>
+                  </div>
+
                   <button id="btn-confirmar-venda" type="button" class="btn btn-accent btn-full btn-lg" disabled>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <polyline points="20 6 9 17 4 12"></polyline>
                     </svg>
                     <span id="btn-confirmar-venda-label">Confirmar Venda</span>
                   </button>
+
+                  <div id="painel-pedido-async" class="quota-impact hidden" style="margin-top:10px; flex-direction:column; align-items:flex-start; gap:4px;">
+                    <div style="display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px;">
+                      <strong id="async-pedido-status" class="mono">ENFILEIRADO (202 Accepted)</strong>
+                      <span id="async-pedido-canal" class="pill-idb mono">SSE</span>
+                    </div>
+                    <div id="async-pedido-detalhe" class="mono" style="font-size:11px; opacity:0.85;"></div>
+                  </div>
                 </div>
               </aside>
             </div>
@@ -726,6 +772,127 @@
                     </tr>
                   </thead>
                   <tbody id="tabela-audit-admin"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ================================================================= -->
+        <!-- TELA 4: Painel do Operador LOJA (Hierarquia 3 Níveis — Issue #97) -->
+        <!-- ================================================================= -->
+        <section id="tela-loja" class="hidden">
+          <!-- Aba 1: Minhas Barracas -->
+          <div id="loja-pane-barracas">
+            <div class="page-header">
+              <div>
+                <h1 id="loja-titulo" class="page-title">Minhas Barracas</h1>
+                <p class="page-sub">
+                  Criar e gerenciar barracas exclusivamente da sua loja (<code>/auth/loja/barracas</code>).
+                </p>
+              </div>
+              <div class="toolbar">
+                <button id="btn-loja-recarregar-barracas" type="button" class="btn btn-outline">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                  Atualizar Lista
+                </button>
+              </div>
+            </div>
+
+            <section class="surface-card" style="margin-bottom:18px;">
+              <div class="sec-head" style="margin-bottom:12px;">
+                <span class="sec-kicker">Cadastrar Nova Barraca na Loja</span>
+                <span class="sec-hint">Credencial local compartilhada (mín. 8 caracteres)</span>
+              </div>
+              <form id="form-loja-criar-barraca" class="row-inline">
+                <input id="loja-nova-barraca-nome" class="input" type="text" placeholder="Nome (ex: Barraca 04 - Leste)" required style="flex:1.4; min-width:190px;" />
+                <input id="loja-nova-barraca-login" class="input" type="text" placeholder="Login (ex: barraca04)" required style="flex:1; min-width:140px;" />
+                <input id="loja-nova-barraca-senha" class="input" type="password" minlength="8" placeholder="Senha inicial (mín. 8 chars)" required style="flex:1; min-width:150px;" />
+                <button type="submit" class="btn btn-accent">+ Criar Barraca</button>
+              </form>
+            </section>
+
+            <section class="table-card">
+              <div class="table-head">
+                <div>
+                  <h2 class="table-title">Barracas da Minha Loja</h2>
+                  <p class="table-sub">Isolamento estrito pelo escopo <code>loja_id</code> no servidor.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Barraca</th>
+                      <th>Login</th>
+                      <th>ID</th>
+                      <th>Status</th>
+                      <th>Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-loja-barracas"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- Aba 2: Auditoria da Loja -->
+          <div id="loja-pane-auditoria" class="hidden">
+            <div id="aviso-offline-audit-loja" class="offline-banner hidden">
+              <div class="ob-left">
+                <span class="ob-badge">Offline</span>
+                <span>A auditoria da loja exige conexão com o servidor (<code>GET /audit/acoes</code>).</span>
+              </div>
+            </div>
+
+            <div class="page-header">
+              <div>
+                <h1 class="page-title">Auditoria da Loja</h1>
+                <p class="page-sub">
+                  Eventos imutáveis da sua loja e de todas as barracas vinculadas (<code>GET /audit/acoes</code>).
+                </p>
+              </div>
+              <div class="toolbar">
+                <button id="btn-audit-loja-atualizar" type="button" class="btn btn-outline">Atualizar</button>
+              </div>
+            </div>
+
+            <section class="table-card">
+              <div class="table-head">
+                <div class="filter-bar" style="width:100%;">
+                  <input id="audit-loja-filtro-email" class="input" type="text" placeholder="Filtrar por e-mail do operador..." />
+                  <select id="audit-loja-filtro-acao" class="input">
+                    <option value="">Todas as ações</option>
+                    <option value="LOGIN_LOCAL">LOGIN_LOCAL</option>
+                    <option value="LOGIN_OAUTH">LOGIN_OAUTH</option>
+                    <option value="PEDIDO_CRIADO">PEDIDO_CRIADO</option>
+                    <option value="VENDA_OFFLINE_SINCRONIZADA">VENDA_OFFLINE_SINCRONIZADA</option>
+                    <option value="COTA_ALOCADA">COTA_ALOCADA</option>
+                    <option value="COTA_DEVOLVIDA">COTA_DEVOLVIDA</option>
+                    <option value="BARRACA_CRIADA">BARRACA_CRIADA</option>
+                    <option value="BARRACA_ATUALIZADA">BARRACA_ATUALIZADA</option>
+                  </select>
+                  <input id="audit-loja-filtro-cid" class="input mono" type="text" placeholder="UUID completo do X-Correlation-ID..." />
+                  <button id="btn-audit-loja-filtrar" type="button" class="btn btn-outline">Filtrar</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Data / Hora</th>
+                      <th>Operador (OAuth / Local)</th>
+                      <th>Ação</th>
+                      <th>Barraca / Terminal</th>
+                      <th>Recurso</th>
+                      <th>Status</th>
+                      <th>X-Correlation-ID</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tabela-audit-loja"></tbody>
                 </table>
               </div>
             </section>
