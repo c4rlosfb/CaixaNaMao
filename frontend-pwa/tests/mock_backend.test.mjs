@@ -302,6 +302,57 @@ test("Loja desativada bloqueia login e refresh de BARRACA (paridade com backend)
       }),
     (err) => err && err.status === 403
   );
+
+  // Access token antigo de BARRACA deve ser rejeitado (403) em TODAS as rotas autenticadas
+  for (const rota of ["/auth/me", "/produtos", "/estoque/cotas/term-1", "/audit/acoes"]) {
+    await assert.rejects(
+      () =>
+        mockRequest({
+          method: "GET",
+          path: rota,
+          token: authBarracaAntes.access_token,
+        }),
+      (err) => err && err.status === 403,
+      `Rota ${rota} deveria rejeitar access token de loja desativada`
+    );
+  }
+
+  // Reativar a loja NÃO pode ressuscitar o refresh token antigo nem o access token antigo
+  const reativada = await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: true },
+  });
+  assert.equal(reativada.status, 200);
+
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/refresh",
+        body: { refresh_token: authBarracaAntes.refresh_token },
+      }),
+    (err) => err && err.status === 403
+  );
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: "/produtos",
+        token: authBarracaAntes.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+
+  // Novo login após reativação emite nova sessão válida (200)
+  const authBarracaNovo = await loginDemo("barraca01", "123456");
+  const prodsNovo = await mockRequest({
+    method: "GET",
+    path: "/produtos",
+    token: authBarracaNovo.access_token,
+  });
+  assert.equal(prodsNovo.status, 200);
 });
 
 test("HTML: pattern do slug compila com flag /v (Chromium/Edge) e respeita maxlength", () => {

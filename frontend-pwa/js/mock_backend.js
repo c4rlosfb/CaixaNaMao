@@ -224,6 +224,7 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
         role: usuario.role,
         barraca_id: null,
         loja_id: usuario.loja_id || null,
+        sessao_versao: Number(lojaObj?.sessao_versao || 0),
         nome: usuario.nome,
         login: usuario.login,
       });
@@ -249,7 +250,15 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       throw { status: 403, message: "Loja desativada pelo ADMIN." };
     }
 
-    const access = emitirTokenFake({ sub: barraca.id, role: "BARRACA", barraca_id: barraca.id, loja_id: barraca.loja_id || null, nome: barraca.nome, login: barraca.login });
+    const access = emitirTokenFake({
+      sub: barraca.id,
+      role: "BARRACA",
+      barraca_id: barraca.id,
+      loja_id: barraca.loja_id || null,
+      sessao_versao: Number(lojaBarraca?.sessao_versao || 0),
+      nome: barraca.nome,
+      login: barraca.login,
+    });
     return {
       status: 200,
       correlationId: cid,
@@ -263,21 +272,7 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       throw { status: 401, message: "Refresh token ausente (Demo)." };
     }
     const payload = decodificarTokenFake(refreshToken);
-    if (payload.role === "BARRACA") {
-      const barraca = estado.barracas.find((b) => String(b.id) === String(payload.barraca_id));
-      if (!barraca || !barraca.ativa) {
-        throw { status: 403, message: "Sessão revogada: barraca desativada." };
-      }
-      const lojaObj = (estado.lojas || []).find((l) => String(l.id) === String(barraca.loja_id));
-      if (lojaObj && !lojaObj.ativa) {
-        throw { status: 403, message: "Sessão revogada: loja desativada." };
-      }
-    } else if (payload.role === "LOJA") {
-      const lojaObj = (estado.lojas || []).find((l) => String(l.id) === String(payload.loja_id));
-      if (lojaObj && !lojaObj.ativa) {
-        throw { status: 403, message: "Sessão revogada: loja desativada." };
-      }
-    }
+    validarSessaoAtivaDemo(estado, payload);
     const novoAccess = emitirTokenFake({ ...payload, refreshed_at: Date.now() });
     return {
       status: 200,
@@ -291,6 +286,7 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   }
 
   const user = decodificarTokenFake(token);
+  validarSessaoAtivaDemo(estado, user);
 
   // Consulta de Trilha de Auditoria com RBAC (Issue #62 / #64)
   if (method === "GET" && path.startsWith("/audit/acoes")) {
@@ -666,7 +662,13 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     const loja = (estado.lojas || []).find((l) => l.id === matchAdminLojaPatch[1]);
     if (!loja) throw { status: 404, message: "Loja não encontrada." };
     if (body?.nome !== undefined) loja.nome = String(body.nome).trim();
-    if (body?.ativa !== undefined) loja.ativa = Boolean(body.ativa);
+    if (body?.ativa !== undefined) {
+      loja.ativa = Boolean(body.ativa);
+      if (!loja.ativa) {
+        // Incrementa versão da sessão para revogar permanentemente tokens anteriores (não ressuscitam ao reativar)
+        loja.sessao_versao = Number(loja.sessao_versao || 0) + 1;
+      }
+    }
     registrarAuditDemo(estado, {
       actor_nome: user.nome || user.login || "ADMIN",
       actor_email: `${user.login || "admin"}@caixanamao.local`,
@@ -753,6 +755,35 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   }
 
   throw { status: 404, message: `Rota demo nao encontrada: ${method} ${path}` };
+}
+
+function validarSessaoAtivaDemo(estado, payload) {
+  if (!payload || payload.role === "ADMIN") return;
+  if (payload.role === "BARRACA") {
+    const barraca = estado.barracas.find((b) => String(b.id) === String(payload.barraca_id));
+    if (!barraca || !barraca.ativa) {
+      throw { status: 403, message: "Sessão revogada: barraca desativada." };
+    }
+    const lojaObj = (estado.lojas || []).find((l) => String(l.id) === String(barraca.loja_id));
+    if (lojaObj) {
+      if (!lojaObj.ativa) {
+        throw { status: 403, message: "Sessão revogada: loja desativada." };
+      }
+      if (Number(payload.sessao_versao ?? 0) !== Number(lojaObj.sessao_versao ?? 0)) {
+        throw { status: 403, message: "Sessão revogada permanentemente após desativação da loja." };
+      }
+    }
+  } else if (payload.role === "LOJA") {
+    const lojaObj = (estado.lojas || []).find((l) => String(l.id) === String(payload.loja_id));
+    if (lojaObj) {
+      if (!lojaObj.ativa) {
+        throw { status: 403, message: "Sessão revogada: loja desativada." };
+      }
+      if (Number(payload.sessao_versao ?? 0) !== Number(lojaObj.sessao_versao ?? 0)) {
+        throw { status: 403, message: "Sessão revogada permanentemente após desativação da loja." };
+      }
+    }
+  }
 }
 
 function aplicarDevolucaoCotaDemo(estado, barracaId, terminalId, itens) {
