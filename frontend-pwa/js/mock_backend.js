@@ -165,12 +165,24 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     }
     const isAdmin = provider === "github";
     const barracaDemo = estado.barracas[0];
+    let lojaDemo = null;
+    if (!isAdmin) {
+      if (!barracaDemo || !barracaDemo.ativa) {
+        throw { status: 403, message: "Barraca desativada pelo ADMIN." };
+      }
+      lojaDemo = (estado.lojas || []).find((l) => String(l.id) === String(barracaDemo.loja_id)) || null;
+      if (lojaDemo && !lojaDemo.ativa) {
+        throw { status: 403, message: "Loja desativada pelo ADMIN." };
+      }
+    }
     const actorNome = isAdmin ? "Admin OAuth (GitHub Demo)" : "Operador OAuth (Google Demo)";
     const actorEmail = isAdmin ? "admin.oauth@github.demo" : "operador.oauth@gmail.demo";
     const payload = {
       sub: isAdmin ? "00000000-0000-0000-0000-000000000001" : barracaDemo.id,
       role: isAdmin ? "ADMIN" : "BARRACA",
       barraca_id: isAdmin ? null : barracaDemo.id,
+      loja_id: isAdmin ? null : (barracaDemo.loja_id || null),
+      sessao_versao: isAdmin ? 0 : Number(lojaDemo?.sessao_versao || 0),
       nome: actorNome,
       email: actorEmail,
       oauth_provider: provider,
@@ -185,6 +197,7 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       auth_method: "oauth2",
       role: payload.role,
       barraca_id: payload.barraca_id,
+      loja_id: payload.loja_id,
       terminal_id: null,
       servico_origem: "servico-autenticacao",
       acao: "LOGIN_OAUTH",
@@ -202,6 +215,7 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
         refresh_token: access,
         role: payload.role,
         barraca_id: payload.barraca_id,
+        loja_id: payload.loja_id,
         nome_barraca: isAdmin ? "Login Mestre (ADMIN)" : barracaDemo.nome,
         actor_nome: actorNome,
         actor_email: actorEmail,

@@ -355,6 +355,59 @@ test("Loja desativada bloqueia login e refresh de BARRACA (paridade com backend)
   assert.equal(prodsNovo.status, 200);
 });
 
+test("OAuth BARRACA: bloqueia callback com loja inativa, revoga token antigo e funciona após reativar", async () => {
+  const authAdmin = await loginDemo("admin", "admin123");
+  const lojas = await mockRequest({
+    method: "GET",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+  });
+  const lojaDemoId = lojas.data[0].id;
+
+  const fazerOAuthGoogle = () =>
+    mockRequest({
+      method: "POST",
+      path: "/auth/oauth/google/callback",
+      body: { code: "demo-code", state: "demo-state", code_verifier: "demo-verifier" },
+    });
+
+  // 1) Token OAuth emitido antes da desativação funciona
+  const oauthAntes = await fazerOAuthGoogle();
+  assert.equal(oauthAntes.status, 200);
+  assert.equal(oauthAntes.data.loja_id, lojaDemoId);
+  const p1 = await mockRequest({ method: "GET", path: "/produtos", token: oauthAntes.data.access_token });
+  assert.equal(p1.status, 200);
+
+  // 2) Desativar loja bloqueia novo callback OAuth (403) e revoga token OAuth antigo (403)
+  await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: false },
+  });
+  await assert.rejects(() => fazerOAuthGoogle(), (err) => err && err.status === 403);
+  await assert.rejects(
+    () => mockRequest({ method: "GET", path: "/produtos", token: oauthAntes.data.access_token }),
+    (err) => err && err.status === 403
+  );
+
+  // 3) Reativar loja: token OAuth antigo continua revogado (403), mas novo login OAuth volta a acessar /produtos (200)
+  await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: true },
+  });
+  await assert.rejects(
+    () => mockRequest({ method: "GET", path: "/produtos", token: oauthAntes.data.access_token }),
+    (err) => err && err.status === 403
+  );
+  const oauthDepois = await fazerOAuthGoogle();
+  assert.equal(oauthDepois.status, 200);
+  const p2 = await mockRequest({ method: "GET", path: "/produtos", token: oauthDepois.data.access_token });
+  assert.equal(p2.status, 200);
+});
+
 test("HTML: pattern do slug compila com flag /v (Chromium/Edge) e respeita maxlength", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
   const slugInput = html.match(/<input[^>]*id="admin-nova-loja-slug"[^>]*>/);
