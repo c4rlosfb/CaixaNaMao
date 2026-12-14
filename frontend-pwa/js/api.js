@@ -274,7 +274,13 @@ export const api = {
     const qs = params.toString();
     return request("GET", `/audit/acoes${qs ? `?${qs}` : ""}`);
   },
-  listarProdutos: () => request("GET", "/produtos"),
+  listarProdutos: (barracaId = null) =>
+    request("GET", barracaId ? `/produtos?barraca_id=${encodeURIComponent(barracaId)}` : "/produtos"),
+  listarPedidos: ({ barracaId = null, limit = 100, offset = 0 } = {}) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (barracaId) params.set("barraca_id", String(barracaId));
+    return request("GET", `/pedidos?${params.toString()}`);
+  },
   listarCotasTerminal: (terminalId) => request("GET", `/estoque/cotas/${terminalId}`),
   alocarCota: (terminalId, itens) =>
     request("POST", "/estoque/cotas/alocar", { terminal_id: terminalId, itens }, { idempotencyKey: gerarUUID() }),

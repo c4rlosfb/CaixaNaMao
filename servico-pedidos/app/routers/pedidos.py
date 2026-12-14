@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.jwt import TokenPayload, decode_token
 from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
+from app.clients.loja_client import LojaClient, get_loja_client
 from app.clients.sqs_client import SQSClient, get_sqs_client
 from app.config import settings
 from app.db import AsyncSessionFactory, get_read_db
@@ -40,6 +41,7 @@ SessaoLeituraDep = Annotated[AsyncSession, Depends(get_read_db)]
 UsuarioDep = Annotated[TokenPayload, Depends(get_current_user)]
 BarracaDep = Annotated[TokenPayload, Depends(require_barraca)]
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
+LojaClientDep = Annotated[LojaClient, Depends(get_loja_client)]
 SqsDep = Annotated[SQSClient, Depends(get_sqs_client)]
 AuditDep = Annotated[AuditClient, Depends(get_audit_client)]
 EventBusDep = Annotated[PedidoEventBus, Depends(get_pedido_event_bus)]
@@ -411,20 +413,46 @@ async def get_pedido(
 @router.get(
     "",
     response_model=PedidoListResponse,
-    summary="Lista pedidos do vendedor autenticado",
+    summary="Lista pedidos do vendedor autenticado ou da barraca (LOJA/ADMIN)",
 )
 async def listar_pedidos(
+    request: Request,
     current_user: UsuarioDep,
     service: ServicoLeituraDep,
+    loja_client: LojaClientDep,
+    barraca_id: Annotated[
+        uuid.UUID | None,
+        Query(description="Filtro de barraca (obrigatório para LOJA; opcional para ADMIN)"),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> PedidoListResponse:
-    total, pedidos = await service.listar_pedidos(
-        vendedor_id=current_user.vendedor_id,
-        limit=limit,
-        offset=offset,
-        barraca_id=current_user.barraca_id,
-    )
+    if current_user.is_loja and barraca_id is not None:
+        auth_header = request.headers.get("authorization", "")
+        barracas_loja = await loja_client.listar_barracas_autorizadas(auth_header)
+        if barraca_id not in barracas_loja:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Barraca não pertence à sua loja",
+            )
+        total, pedidos = await service.listar_pedidos_por_barraca(
+            barraca_id=barraca_id,
+            limit=limit,
+            offset=offset,
+        )
+    elif current_user.is_admin and barraca_id is not None:
+        total, pedidos = await service.listar_pedidos_por_barraca(
+            barraca_id=barraca_id,
+            limit=limit,
+            offset=offset,
+        )
+    else:
+        total, pedidos = await service.listar_pedidos(
+            vendedor_id=current_user.vendedor_id,
+            limit=limit,
+            offset=offset,
+            barraca_id=current_user.barraca_id,
+        )
     return PedidoListResponse(
         total=total,
         items=[PedidoResponse.model_validate(p) for p in pedidos],

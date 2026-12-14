@@ -587,6 +587,19 @@ class PedidoService:
             barraca_id=barraca_id,
         )
 
+    async def listar_pedidos_por_barraca(
+        self,
+        barraca_id: uuid.UUID,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[int, list[Pedido]]:
+        """Lista paginada de todos os pedidos de uma barraca (uso gerencial LOJA/ADMIN)."""
+        return await self._repo.list_by_barraca(
+            barraca_id=barraca_id,
+            limit=limit,
+            offset=offset,
+        )
+
     async def cancelar_pedido(
         self,
         pedido_id: uuid.UUID,
