@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.clients.audit_client import AuditClient, get_audit_client
 from app.clients.circuit_breaker import CircuitBreaker
 from app.clients.estoque_client import EstoqueClient, get_estoque_client
+from app.clients.loja_client import get_loja_client
 from app.config import settings
 from app.db import dispose_engine
 from app.routers import admin, cotas, pedidos, produtos
@@ -54,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await worker.parar()
         await aguardar_publicacoes()
         await get_pedido_event_bus().close()
+        await get_loja_client().close()
         await audit.close()
         await client.close()
         # Fecha o pool do SQLAlchemy (sem isso as conexões ficam até o processo morrer).

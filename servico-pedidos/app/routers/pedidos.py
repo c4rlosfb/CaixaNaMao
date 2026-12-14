@@ -422,7 +422,13 @@ async def listar_pedidos(
     loja_client: LojaClientDep,
     barraca_id: Annotated[
         uuid.UUID | None,
-        Query(description="Filtro de barraca (obrigatório para LOJA; opcional para ADMIN)"),
+        Query(
+            description=(
+                "Filtro opcional de barraca: para LOJA, lista os pedidos da barraca informada "
+                "após validar vínculo com a loja (sem barraca_id, mantém o escopo padrão por "
+                "vendedor_id); para ADMIN, filtra por qualquer barraca."
+            )
+        ),
     ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,

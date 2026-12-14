@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
+from fastapi import HTTPException
 from httpx import AsyncClient
 
 from app.clients.loja_client import LojaClient, get_loja_client
@@ -107,3 +109,51 @@ async def test_loja_lista_pedidos_da_propria_barraca_e_bloqueia_outra_loja(
     # LOJA tenta consultar pedidos da Barraca 02 (fora do escopo) -> 403
     resp_403 = await client.get(f"/pedidos?barraca_id={BARRACA_02_ID}", headers=_headers_loja())
     assert resp_403.status_code == 403
+
+    # LOJA sem barraca_id mantém comportamento padrão por vendedor_id (não vaza pedidos de barraca)
+    resp_sem_filtro = await client.get("/pedidos", headers=_headers_loja())
+    assert resp_sem_filtro.status_code == 200
+    assert resp_sem_filtro.json() == {"total": 0, "items": []}
+
+
+async def test_loja_get_produto_individual_respeita_escopo(
+    client: AsyncClient, _override_loja_b1
+) -> None:
+    # Produto da Barraca 01 (Coxinha) -> 200
+    resp_ok = await client.get(
+        "/produtos/11111111-1111-1111-1111-111111111111",
+        headers=_headers_loja(),
+    )
+    assert resp_ok.status_code == 200
+    assert resp_ok.json()["barraca_id"] == str(BARRACA_01_ID)
+
+    # Produto da Barraca 02 (Cachorro quente, fora da loja) -> 403
+    resp_403 = await client.get(
+        "/produtos/55555555-5555-5555-5555-555555555555",
+        headers=_headers_loja(),
+    )
+    assert resp_403.status_code == 403
+    assert "loja" in resp_403.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("status_auth,esperado", [(401, 401), (403, 403), (500, 503)])
+async def test_loja_client_propaga_erros_do_auth(status_auth: int, esperado: int) -> None:
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code=status_auth, json={"detail": "erro"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        lc = LojaClient(base_url="http://auth-test", http_client=http_client)
+        with pytest.raises(HTTPException) as exc:
+            await lc.listar_barracas_autorizadas("Bearer token-fake")
+        assert exc.value.status_code == esperado
+
+
+async def test_loja_client_retorna_503_em_falha_de_rede() -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("auth offline", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+        lc = LojaClient(base_url="http://auth-test", http_client=http_client)
+        with pytest.raises(HTTPException) as exc:
+            await lc.listar_barracas_autorizadas("Bearer token-fake")
+        assert exc.value.status_code == 503

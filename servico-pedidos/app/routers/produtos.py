@@ -153,7 +153,9 @@ async def listar_produtos(
 )
 async def get_produto(
     produto_id: uuid.UUID,
+    request: Request,
     estoque: EstoqueDep,
+    loja_client: LojaClientDep,
     current_user: UsuarioOpcionalDep = None,
 ) -> ProdutoResponse:
     """Busca um produto no catálogo e seu saldo atual no estoque."""
@@ -171,16 +173,25 @@ async def get_produto(
             detail=f"Produto {produto_id} não encontrado no catálogo",
         )
 
-    tenant_esperado = (
-        BARRACA_PADRAO_ID
-        if current_user is None
-        else (None if current_user.is_admin else current_user.barraca_id)
-    )
-    if tenant_esperado is not None and base["barraca_id"] != tenant_esperado:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Produto {produto_id} não encontrado no catálogo",
+    if current_user is not None and current_user.is_loja:
+        auth_header = request.headers.get("authorization", "")
+        barracas_loja = await loja_client.listar_barracas_autorizadas(auth_header)
+        if base["barraca_id"] not in barracas_loja:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Produto pertence a uma barraca fora da sua loja",
+            )
+    else:
+        tenant_esperado = (
+            BARRACA_PADRAO_ID
+            if current_user is None
+            else (None if current_user.is_admin else current_user.barraca_id)
         )
+        if tenant_esperado is not None and base["barraca_id"] != tenant_esperado:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Produto {produto_id} não encontrado no catálogo",
+            )
 
     resumo = await estoque.consultar_item(produto_id, barraca_id=base["barraca_id"])
     qtd_disponivel = resumo.quantidade_disponivel if resumo is not None else 0

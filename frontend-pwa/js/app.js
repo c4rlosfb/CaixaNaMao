@@ -1965,6 +1965,45 @@ function renderizarBarracasLoja() {
     .join("");
 }
 
+async function carregarTodosPedidosBarraca(barracaId, { maxPaginas = 10, tamanhoPagina = 100 } = {}) {
+  const todos = [];
+  let totalApi = 0;
+  for (let pagina = 0; pagina < maxPaginas; pagina += 1) {
+    const offset = pagina * tamanhoPagina;
+    const resp = await api.listarPedidos({ barracaId, limit: tamanhoPagina, offset });
+    const lote = Array.isArray(resp.data?.items) ? resp.data.items : [];
+    totalApi = Number(resp.data?.total ?? todos.length + lote.length);
+    todos.push(...lote);
+    if (lote.length < tamanhoPagina || todos.length >= totalApi) {
+      break;
+    }
+  }
+  return { pedidos: todos, totalApi, truncado: totalApi > todos.length };
+}
+
+function limparDetalheBarracaLojaParaCarregamento() {
+  const zeros = [
+    ["loja-kpi-faturamento", "…"],
+    ["loja-kpi-pedidos", "…"],
+    ["loja-kpi-unidades", "Carregando…"],
+    ["loja-kpi-ticket", "…"],
+    ["loja-kpi-estoque", "…"],
+    ["loja-kpi-reservado", "…"],
+  ];
+  for (const [id, txt] of zeros) {
+    const el = $(id);
+    if (el) el.textContent = txt;
+  }
+  const graficoEl = $("loja-grafico-vendas");
+  if (graficoEl) {
+    graficoEl.innerHTML = `<div style="color:var(--text-dim); font-size:0.9rem; padding:10px 0;">Carregando produtos e histórico de vendas…</div>`;
+  }
+  const tbody = $("tabela-loja-detalhe-produtos");
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-dim);">Carregando catálogo e faturamento…</td></tr>`;
+  }
+}
+
 async function abrirDetalheBarracaLoja(barracaId, barracaNome) {
   if (!barracaId) return;
   if (isOffline()) {
@@ -1976,22 +2015,36 @@ async function abrirDetalheBarracaLoja(barracaId, barracaNome) {
   const titulo = $("loja-detalhe-titulo");
   if (painel) painel.classList.remove("hidden");
   if (titulo) titulo.textContent = `Produtos & Faturamento — ${barracaNome}`;
+  limparDetalheBarracaLojaParaCarregamento();
 
   try {
-    const [prodResp, pedResp] = await Promise.all([
+    const [prodResp, pedInfo] = await Promise.all([
       api.listarProdutos(barracaId),
-      api.listarPedidos({ barracaId, limit: 100 }),
+      carregarTodosPedidosBarraca(barracaId),
     ]);
+    // Descarta resposta antiga caso o operador tenha trocado de barraca ou fechado o painel
+    if (state.lojaBarracaSelecionada?.id !== barracaId) return;
     const produtos = Array.isArray(prodResp.data) ? prodResp.data : [];
-    const pedidos = Array.isArray(pedResp.data?.items) ? pedResp.data.items : [];
-    renderizarDetalheBarracaLoja(produtos, pedidos);
+    renderizarDetalheBarracaLoja(produtos, pedInfo.pedidos, {
+      totalApi: pedInfo.totalApi,
+      truncado: pedInfo.truncado,
+    });
     painel?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
+    if (state.lojaBarracaSelecionada?.id !== barracaId) return;
+    const graficoEl = $("loja-grafico-vendas");
+    if (graficoEl) {
+      graficoEl.innerHTML = `<div style="color:var(--danger, #c0392b); font-size:0.9rem; padding:10px 0;">Falha ao carregar dados: ${esc(err.message || "Erro de rede")}</div>`;
+    }
+    const tbody = $("tabela-loja-detalhe-produtos");
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-dim);">Não foi possível carregar os dados desta barraca.</td></tr>`;
+    }
     toast(`Erro ao carregar dados da barraca: ${err.message || "Falha de rede"}`, "error");
   }
 }
 
-function renderizarDetalheBarracaLoja(produtos, pedidos) {
+function renderizarDetalheBarracaLoja(produtos, pedidos, { totalApi = pedidos.length, truncado = false } = {}) {
   const confirmados = pedidos.filter((p) => String(p.status || "").toUpperCase() === "CONFIRMADO");
   let faturamentoTotal = 0;
   let unidadesVendidas = 0;
@@ -2058,7 +2111,8 @@ function renderizarDetalheBarracaLoja(produtos, pedidos) {
     } else {
       const maxReceita = Math.max(...comVendas.map((s) => s.receita), 0.01);
       if (graficoSub) {
-        graficoSub.textContent = `${comVendas.length} produto(s) com vendas · Total ${moeda(faturamentoTotal)}`;
+        const avisoParcial = truncado ? ` · Base parcial (${pedidos.length} de ${totalApi} pedidos)` : "";
+        graficoSub.textContent = `${comVendas.length} produto(s) com vendas · Total ${moeda(faturamentoTotal)}${avisoParcial}`;
       }
       graficoEl.innerHTML = `<div style="display:flex; flex-direction:column; gap:10px;">${comVendas
         .map((s) => {

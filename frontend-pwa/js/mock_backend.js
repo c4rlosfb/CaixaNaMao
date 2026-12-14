@@ -500,17 +500,39 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
         resultados.push({ pedido_id: venda.pedido_id, status: "ERRO_COTA_INSUFICIENTE", mensagem: "Cota insuficiente no servidor." });
         continue;
       }
+      let totalVenda = 0;
+      const itensGravados = [];
       for (const it of venda.itens || []) {
         const cota = estado.cotas.find(
           (c) => c.barraca_id === user.barraca_id && c.terminal_id === terminal_id && c.item_id === it.item_id
         );
         cota.quantidade_alocada -= it.quantidade;
         const itemDb = estado.itens.find((i) => i.id === it.item_id && i.barraca_id === user.barraca_id);
+        const precoUnit = Number(it.preco_unitario ?? itemDb?.preco ?? 0);
+        const qtd = Number(it.quantidade || 0);
+        const sub = precoUnit * qtd;
+        totalVenda += sub;
+        itensGravados.push({
+          item_id: it.item_id,
+          quantidade: qtd,
+          preco_unitario: precoUnit.toFixed(2),
+          subtotal: sub.toFixed(2),
+        });
         if (itemDb) {
-          itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - it.quantidade);
+          itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - qtd);
         }
       }
-      estado.pedidos.push({ pedido_id: venda.pedido_id, barraca_id: user.barraca_id, terminal_id, criado_em_offline: venda.criado_em_offline });
+      estado.pedidos.push({
+        id: venda.pedido_id,
+        pedido_id: venda.pedido_id,
+        barraca_id: user.barraca_id,
+        terminal_id,
+        status: "CONFIRMADO",
+        total: totalVenda.toFixed(2),
+        itens: itensGravados,
+        criado_em: venda.criado_em_offline || new Date().toISOString(),
+        criado_em_offline: venda.criado_em_offline,
+      });
       resultados.push({ pedido_id: venda.pedido_id, status: "SINCRONIZADO" });
     }
     registrarAuditDemo(estado, {
