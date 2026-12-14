@@ -244,6 +244,10 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     const barraca = estado.barracas.find((b) => b.login === login && b.senha === senha);
     if (!barraca) throw { status: 401, message: "Login ou senha invalidos (Demo)." };
     if (!barraca.ativa) throw { status: 403, message: "Barraca desativada pelo ADMIN." };
+    const lojaBarraca = (estado.lojas || []).find((l) => String(l.id) === String(barraca.loja_id));
+    if (lojaBarraca && !lojaBarraca.ativa) {
+      throw { status: 403, message: "Loja desativada pelo ADMIN." };
+    }
 
     const access = emitirTokenFake({ sub: barraca.id, role: "BARRACA", barraca_id: barraca.id, loja_id: barraca.loja_id || null, nome: barraca.nome, login: barraca.login });
     return {
@@ -259,6 +263,21 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
       throw { status: 401, message: "Refresh token ausente (Demo)." };
     }
     const payload = decodificarTokenFake(refreshToken);
+    if (payload.role === "BARRACA") {
+      const barraca = estado.barracas.find((b) => String(b.id) === String(payload.barraca_id));
+      if (!barraca || !barraca.ativa) {
+        throw { status: 403, message: "Sessão revogada: barraca desativada." };
+      }
+      const lojaObj = (estado.lojas || []).find((l) => String(l.id) === String(barraca.loja_id));
+      if (lojaObj && !lojaObj.ativa) {
+        throw { status: 403, message: "Sessão revogada: loja desativada." };
+      }
+    } else if (payload.role === "LOJA") {
+      const lojaObj = (estado.lojas || []).find((l) => String(l.id) === String(payload.loja_id));
+      if (lojaObj && !lojaObj.ativa) {
+        throw { status: 403, message: "Sessão revogada: loja desativada." };
+      }
+    }
     const novoAccess = emitirTokenFake({ ...payload, refreshed_at: Date.now() });
     return {
       status: 200,
@@ -602,11 +621,14 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
 
   if (method === "POST" && path === "/auth/admin/lojas") {
     const nome = String(body?.nome || "").trim();
-    const slug = String(body?.slug || "").trim().toLowerCase();
-    if (nome.length < 3) throw { status: 422, message: "Nome da loja deve ter ao menos 3 caracteres." };
-    if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) {
-      throw { status: 422, message: "Slug inválido (use apenas letras minúsculas, números e hífen; mín. 3 chars)." };
+    const slugRaw = String(body?.slug || "").trim();
+    if (nome.length < 3 || nome.length > 120) {
+      throw { status: 422, message: "Nome da loja deve ter entre 3 e 120 caracteres." };
     }
+    if (slugRaw.length < 3 || slugRaw.length > 80 || !/^[a-z0-9][a-z0-9-]*$/.test(slugRaw)) {
+      throw { status: 422, message: "Slug inválido (apenas letras minúsculas, números e hífen; 3 a 80 chars)." };
+    }
+    const slug = slugRaw;
     if ((estado.lojas || []).some((l) => l.slug === slug)) {
       throw { status: 409, message: "Slug já utilizado por outra loja." };
     }
@@ -671,18 +693,22 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
   }
 
   if (method === "POST" && path === "/auth/admin/barracas") {
-    const { nome, login, senha } = body;
+    const { nome, login, senha, loja_id } = body;
     if (estado.barracas.some((b) => b.login === login)) {
       throw { status: 409, message: "Login ja cadastrado." };
     }
+    const lojaAlvoId = loja_id || (estado.lojas?.[0]?.id ?? null);
+    if (loja_id && !(estado.lojas || []).some((l) => String(l.id) === String(loja_id))) {
+      throw { status: 404, message: "Loja informada não encontrada." };
+    }
     const id = gerarUUID();
-    estado.barracas.push({ id, nome, login, senha, ativa: true });
+    estado.barracas.push({ id, loja_id: lojaAlvoId, nome, login, senha, ativa: true });
     estado.itens.push(
       { id: gerarUUID(), barraca_id: id, nome: "Coxinha", descricao: "Salgado padrao", preco: 5.5, quantidade_disponivel: 25, quantidade_reservada: 0 },
       { id: gerarUUID(), barraca_id: id, nome: "Agua mineral", descricao: "Garrafa 500ml", preco: 3.0, quantidade_disponivel: 20, quantidade_reservada: 0 }
     );
     salvarEstado(estado);
-    return { status: 201, correlationId: cid, data: { id, nome, login, ativa: true } };
+    return { status: 201, correlationId: cid, data: { id, loja_id: lojaAlvoId, nome, login, ativa: true } };
   }
 
   const matchStatus = path.match(/^\/auth\/admin\/barracas\/([^/]+)\/status$/);

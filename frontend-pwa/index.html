@@ -643,8 +643,8 @@
                 <span class="sec-hint">Slug único em minúsculas (ex.: <code>feira-central</code>)</span>
               </div>
               <form id="form-criar-loja" class="row-inline">
-                <input id="admin-nova-loja-nome" class="input" type="text" minlength="3" placeholder="Nome da Loja (ex: Feira Central)" required style="flex:1.4; min-width:200px;" />
-                <input id="admin-nova-loja-slug" class="input mono" type="text" minlength="3" pattern="[a-z0-9][a-z0-9-]*" placeholder="Slug único (ex: feira-central)" required style="flex:1; min-width:160px;" />
+                <input id="admin-nova-loja-nome" class="input" type="text" minlength="3" maxlength="120" placeholder="Nome da Loja (ex: Feira Central)" required style="flex:1.4; min-width:200px;" />
+                <input id="admin-nova-loja-slug" class="input mono" type="text" minlength="3" maxlength="80" pattern="[a-z0-9][a-z0-9\-]*" placeholder="Slug único (ex: feira-central)" required style="flex:1; min-width:160px;" />
                 <button type="submit" class="btn btn-accent">+ Criar Loja</button>
               </form>
             </section>
@@ -700,9 +700,12 @@
                 <span class="sec-hint">Credencial local compartilhada (mín. 8 caracteres)</span>
               </div>
               <form id="form-criar-barraca" class="row-inline">
-                <input id="admin-nova-barraca-nome" class="input" type="text" placeholder="Nome (ex: Barraca 03 - Praia)" required style="flex:1.4; min-width:190px;" />
-                <input id="admin-nova-barraca-login" class="input" type="text" placeholder="Login (ex: barraca03)" required style="flex:1; min-width:140px;" />
-                <input id="admin-nova-barraca-senha" class="input" type="password" minlength="8" placeholder="Senha inicial (mín. 8 chars)" required style="flex:1; min-width:150px;" />
+                <select id="admin-nova-barraca-loja" class="select" style="flex:1.1; min-width:170px;" aria-label="Loja da nova barraca">
+                  <option value="">Loja padrão</option>
+                </select>
+                <input id="admin-nova-barraca-nome" class="input" type="text" placeholder="Nome (ex: Barraca 03 - Praia)" required style="flex:1.3; min-width:180px;" />
+                <input id="admin-nova-barraca-login" class="input" type="text" placeholder="Login (ex: barraca03)" required style="flex:1; min-width:130px;" />
+                <input id="admin-nova-barraca-senha" class="input" type="password" minlength="8" placeholder="Senha inicial (mín. 8 chars)" required style="flex:1; min-width:140px;" />
                 <button type="submit" class="btn btn-accent">+ Criar Barraca</button>
               </form>
             </section>

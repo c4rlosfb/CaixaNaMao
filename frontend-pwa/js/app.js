@@ -1460,7 +1460,7 @@ function bindEventos() {
 
       if (state.auth.role === "ADMIN") {
         state.filaVendas = [];
-        await carregarBarracasAdmin();
+        await Promise.all([carregarBarracasAdmin(), carregarLojasAdmin()]);
       } else if (state.auth.role === "LOJA") {
         state.filaVendas = [];
         await carregarBarracasLoja();
@@ -1676,13 +1676,16 @@ function bindEventos() {
       return;
     }
     try {
-      await api.adminCriarBarraca({
+      const lojaId = ($("admin-nova-barraca-loja")?.value || "").trim();
+      const payload = {
         nome: $("admin-nova-barraca-nome").value.trim(),
         login: $("admin-nova-barraca-login").value.trim(),
         senha,
-      });
+      };
+      if (lojaId) payload.loja_id = lojaId;
+      await api.adminCriarBarraca(payload);
       $("form-criar-barraca").reset();
-      await carregarBarracasAdmin();
+      await Promise.all([carregarBarracasAdmin(), carregarLojasAdmin()]);
       toast("Barraca criada com sucesso!", "success");
     } catch (err) {
       toast(`Erro ao criar barraca: ${err.message}`, "error");
@@ -1844,6 +1847,22 @@ async function carregarLojasAdmin() {
 }
 
 function renderizarAdminLojas() {
+  const selectLoja = $("admin-nova-barraca-loja");
+  if (selectLoja) {
+    const selecionada = selectLoja.value;
+    selectLoja.innerHTML =
+      `<option value="">Loja padrão</option>` +
+      state.adminLojas
+        .map(
+          (l) =>
+            `<option value="${esc(l.id)}">${esc(l.nome)} (${esc(l.slug || "—")})${l.ativa ? "" : " [Inativa]"}</option>`
+        )
+        .join("");
+    if (selecionada && state.adminLojas.some((l) => String(l.id) === String(selecionada))) {
+      selectLoja.value = selecionada;
+    }
+  }
+
   const tbody = $("tabela-admin-lojas");
   if (!tbody) return;
   if (!state.adminLojas.length) {
@@ -2214,6 +2233,7 @@ async function inicializar() {
   if (state.auth && !isOffline()) {
     if (state.auth.role === "ADMIN") {
       carregarBarracasAdmin();
+      carregarLojasAdmin();
     } else if (state.auth.role === "LOJA") {
       carregarBarracasLoja();
     } else {
