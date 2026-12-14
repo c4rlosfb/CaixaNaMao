@@ -16,6 +16,7 @@ from app.tenancy import BARRACA_01_ID, BARRACA_02_ID
 from tests.conftest import TEST_JWT_SECRET, make_test_token
 
 LOJA_ID = uuid.UUID("cccccccc-3333-3333-3333-333333333333")
+LOJA_USER_ID = uuid.UUID("99999999-9999-4999-8999-999999999999")
 
 
 class FakeLojaClient(LojaClient):
@@ -42,7 +43,7 @@ def _override_loja_b1():
 
 
 def _headers_loja() -> dict[str, str]:
-    token = make_test_token(role="LOJA", loja_id=LOJA_ID)
+    token = make_test_token(vendedor_id=LOJA_USER_ID, role="LOJA", loja_id=LOJA_ID)
     return {"Authorization": f"Bearer {token}"}
 
 
