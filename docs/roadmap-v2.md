@@ -68,7 +68,7 @@ loja ou rotas de `ADMIN`.
 ### Fase 1 — Operadores OAuth e catálogo da loja — **Parcialmente concluída**
 
 - [x] Unificação do RPC `Reestocar` no `EstoqueService` gRPC e isolamento da porta HTTP `:8002` (**#91 / PR #101**).
-- [x] Consulta gerencial `GET /produtos?barraca_id=...` e `GET /pedidos?barraca_id=...` (lendo da `postgres-replica`) com validação de escopo da loja (`403` cross-tenant) e painel **Produtos & Faturamento** com gráfico no PWA (**PR #113**).
+- [x] Consulta gerencial `GET /produtos?barraca_id=...` (via gRPC no `servico-estoque`) e `GET /pedidos?barraca_id=...` (lendo da `postgres-replica`) com validação de escopo da loja (`403` cross-tenant) e painel **Produtos & Faturamento** com gráfico no PWA (**PR #113**).
 - [ ] `GET/PATCH` de operadores OAuth com escopo `ADMIN`/`LOJA`, incluindo `PATCH /auth/.../usuarios/{id}/barraca`, revogação imediata de `refresh_tokens` e auditoria `OPERADOR_VINCULADO_BARRACA`.
 - [ ] Convite *one-time* assinado com TTL para pré-vincular `(email, barraca_id)` no primeiro login OAuth.
 - [ ] RPCs `CriarItem`, `AtualizarItem` e `AjustarEstoque` no `EstoqueService` gRPC + rotas REST `/loja/barracas/{barraca_id}/itens` com validação `loja_id`/`barraca_id`, lock distribuído e proteção da soma `cotas_terminais + quantidade_disponivel`.
@@ -78,7 +78,7 @@ OAuth diretamente pela interface sem tocar em outra loja.
 
 ### Fase 2 — Ciência operacional: CI/CD, TLS e observabilidade — **Parcialmente concluída**
 
-- [x] Workflow GitHub Actions (`.github/workflows/ci.yml`) em `pull_request` e `push` para `dev`/`main`: `ruff check` + `pytest` dos quatro serviços, stubs gRPC, `node --input-type=module --check` + `node --test` do PWA, `bash -n` e `docker compose config` em todas as combinações de overlays (**#94 / PR #99**, **PR #105**, **PR #110**, **PR #113**).
+- [x] Workflow GitHub Actions (`.github/workflows/ci.yml`) em `pull_request` e `push` para `dev`/`main`: `ruff check` + `pytest` dos quatro serviços, stubs gRPC, `node --input-type=module --check` + `node --test` do PWA, `bash -n` e `docker compose config` nas principais combinações de overlays (**#94 / PR #99**, testes PWA em **PR #105**).
 - [ ] Evolução do CI: suíte `-m postgres` com serviços Postgres/Redis, testes de `oauth.js`/`db.js` com `fake-indexeddb`, `docker build` no CI e *branch protection* formal em `dev` e `main`.
 - [ ] TLS na porta padrão `443` (sem certificado autoassinado):
   - **Opção A:** `certbot` DNS-01 no DuckDNS + `edge-tls` publicando `80/443` (`EDGE_HTTPS_PORT=443`);
@@ -90,8 +90,8 @@ certificado CA confiável, sem exceção manual.
 
 ### Fase 3 — Alta disponibilidade real — **Parcialmente concluída**
 
-- [x] **AWS SQS nativo sem LocalStack em homologação:** filas `caixanamao-comandos-pedidos`, `caixanamao-auditoria-eventos`, `caixanamao-pedidos-criados` e `caixanamao-estoque-atualizado` (+ DLQs) na AWS acessadas via IAM Role na EC2 (`caixanamao-ec2-sqs-role`) (**#95**, **#96**, **#108**).
-- [x] **Replicação horizontal na aplicação + Read-Replica ativa:** 2 réplicas por microsserviço (`docker-compose.replicas.yml`), Nginx DNS dinâmico (`resolver 127.0.0.11`), gRPC `round_robin`, Redis compartilhado para locks/idempotência/SSE e leituras (`GET /pedidos`, `GET /audit/acoes`) roteadas para `postgres-replica` (**#92**, **#93**, **#96**, **#108**).
+- [x] **AWS SQS nativo sem LocalStack em homologação:** filas `caixanamao-comandos-pedidos`, `caixanamao-auditoria-eventos`, `caixanamao-pedidos-criados` e `caixanamao-estoque-atualizado` (+ DLQs) na AWS acessadas via IAM Role na EC2 (`caixanamao-ec2-sqs-role`) (**#95 / PR #103**, **#96 / PR #106**).
+- [x] **Replicação horizontal na aplicação + Read-Replica ativa:** 2 réplicas por microsserviço (`docker-compose.replicas.yml`), Nginx DNS dinâmico (`resolver 127.0.0.11`), gRPC `round_robin`, Redis compartilhado para locks/idempotência/SSE e leituras (`GET /pedidos`, `GET /audit/acoes`) roteadas para `postgres-replica` (**#92**, **#93**, **#96**, **#108 / PR #109**).
 - [ ] PostgreSQL em **Amazon RDS Multi-AZ** + *read replica* gerenciada com failover automático (retirando o banco containerizado da produção).
 - [ ] Redis em **Amazon ElastiCache** (`noeviction`) e segredos em **Secrets Manager / SSM**.
 - [ ] **ALB** com TLS ACM na frente de **Auto Scaling Group** stateless ou migração para **ECS Fargate**, com runbooks de restore e rotação de credenciais.
