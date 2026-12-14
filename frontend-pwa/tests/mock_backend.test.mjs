@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Polyfill mínimo de localStorage para executar mock_backend.js no Node.js
 const store = new Map();
@@ -165,4 +170,256 @@ test("Modo Fila Async (202 Accepted) consome saldo central sem exigir cota Escro
   assert.equal(syncResp.data.resultados[0].status, "SINCRONIZADO");
   const cotaAgua = syncResp.data.cotas.find((c) => c.item_id === agua.id);
   assert.equal(cotaAgua.quantidade_alocada, 7);
+});
+
+test("ADMIN Lojas: lista, cria, alterna status e bloqueia acesso de LOJA com 403", async () => {
+  const authAdmin = await loginDemo("admin", "admin123");
+  assert.equal(authAdmin.role, "ADMIN");
+
+  const listInicial = await mockRequest({
+    method: "GET",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+  });
+  assert.equal(listInicial.status, 200);
+  assert.equal(listInicial.data.length, 1);
+  assert.equal(listInicial.data[0].total_barracas, 2);
+
+  const criada = await mockRequest({
+    method: "POST",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+    body: { nome: "Feira Central", slug: "feira-central", ativa: true },
+  });
+  assert.equal(criada.status, 201);
+  assert.equal(criada.data.slug, "feira-central");
+  assert.equal(criada.data.total_barracas, 0);
+
+  // Slug duplicado -> 409
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/admin/lojas",
+        token: authAdmin.access_token,
+        body: { nome: "Outra Feira", slug: "feira-central", ativa: true },
+      }),
+    (err) => err && err.status === 409
+  );
+
+  // Desativar loja -> 200
+  const desativada = await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${criada.data.id}`,
+    token: authAdmin.access_token,
+    body: { ativa: false },
+  });
+  assert.equal(desativada.status, 200);
+  assert.equal(desativada.data.ativa, false);
+
+  // Slug em maiúsculas deve ser rejeitado (422) como no backend
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/admin/lojas",
+        token: authAdmin.access_token,
+        body: { nome: "Loja Maiuscula", slug: "Feira-Central", ativa: true },
+      }),
+    (err) => err && err.status === 422
+  );
+
+  // Vincular nova barraca à loja criada via loja_id incrementa total_barracas
+  const barracaVinculada = await mockRequest({
+    method: "POST",
+    path: "/auth/admin/barracas",
+    token: authAdmin.access_token,
+    body: { nome: "Barraca Feira 01", login: "feira01", senha: "senha1234", loja_id: criada.data.id },
+  });
+  assert.equal(barracaVinculada.status, 201);
+  assert.equal(barracaVinculada.data.loja_id, criada.data.id);
+
+  const listDepois = await mockRequest({
+    method: "GET",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+  });
+  const lojaCriadaAtual = listDepois.data.find((l) => l.id === criada.data.id);
+  assert.equal(lojaCriadaAtual.total_barracas, 1);
+
+  // RBAC: perfil LOJA não pode acessar /auth/admin/lojas -> 403
+  const authLoja = await loginDemo("loja", "loja123");
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: "/auth/admin/lojas",
+        token: authLoja.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+});
+
+test("Loja desativada bloqueia login e refresh de BARRACA (paridade com backend)", async () => {
+  const authAdmin = await loginDemo("admin", "admin123");
+  const authBarracaAntes = await loginDemo("barraca01", "123456");
+  assert.equal(authBarracaAntes.role, "BARRACA");
+
+  const lojas = await mockRequest({
+    method: "GET",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+  });
+  const lojaDemoId = lojas.data[0].id;
+
+  // Desativa a loja padrão
+  const patch = await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: false },
+  });
+  assert.equal(patch.status, 200);
+
+  // Login de BARRACA pertencente à loja desativada deve retornar 403
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/login",
+        body: { login: "barraca01", senha: "123456" },
+      }),
+    (err) => err && err.status === 403
+  );
+
+  // Refresh de BARRACA com token antigo da loja desativada deve falhar (403)
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/refresh",
+        body: { refresh_token: authBarracaAntes.refresh_token },
+      }),
+    (err) => err && err.status === 403
+  );
+
+  // Access token antigo de BARRACA deve ser rejeitado (403) em TODAS as rotas autenticadas
+  for (const rota of ["/auth/me", "/produtos", "/estoque/cotas/term-1", "/audit/acoes"]) {
+    await assert.rejects(
+      () =>
+        mockRequest({
+          method: "GET",
+          path: rota,
+          token: authBarracaAntes.access_token,
+        }),
+      (err) => err && err.status === 403,
+      `Rota ${rota} deveria rejeitar access token de loja desativada`
+    );
+  }
+
+  // Reativar a loja NÃO pode ressuscitar o refresh token antigo nem o access token antigo
+  const reativada = await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: true },
+  });
+  assert.equal(reativada.status, 200);
+
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/refresh",
+        body: { refresh_token: authBarracaAntes.refresh_token },
+      }),
+    (err) => err && err.status === 403
+  );
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: "/produtos",
+        token: authBarracaAntes.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+
+  // Novo login após reativação emite nova sessão válida (200)
+  const authBarracaNovo = await loginDemo("barraca01", "123456");
+  const prodsNovo = await mockRequest({
+    method: "GET",
+    path: "/produtos",
+    token: authBarracaNovo.access_token,
+  });
+  assert.equal(prodsNovo.status, 200);
+});
+
+test("OAuth BARRACA: bloqueia callback com loja inativa, revoga token antigo e funciona após reativar", async () => {
+  const authAdmin = await loginDemo("admin", "admin123");
+  const lojas = await mockRequest({
+    method: "GET",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+  });
+  const lojaDemoId = lojas.data[0].id;
+
+  const fazerOAuthGoogle = () =>
+    mockRequest({
+      method: "POST",
+      path: "/auth/oauth/google/callback",
+      body: { code: "demo-code", state: "demo-state", code_verifier: "demo-verifier" },
+    });
+
+  // 1) Token OAuth emitido antes da desativação funciona
+  const oauthAntes = await fazerOAuthGoogle();
+  assert.equal(oauthAntes.status, 200);
+  assert.equal(oauthAntes.data.loja_id, lojaDemoId);
+  const p1 = await mockRequest({ method: "GET", path: "/produtos", token: oauthAntes.data.access_token });
+  assert.equal(p1.status, 200);
+
+  // 2) Desativar loja bloqueia novo callback OAuth (403) e revoga token OAuth antigo (403)
+  await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: false },
+  });
+  await assert.rejects(() => fazerOAuthGoogle(), (err) => err && err.status === 403);
+  await assert.rejects(
+    () => mockRequest({ method: "GET", path: "/produtos", token: oauthAntes.data.access_token }),
+    (err) => err && err.status === 403
+  );
+
+  // 3) Reativar loja: token OAuth antigo continua revogado (403), mas novo login OAuth volta a acessar /produtos (200)
+  await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${lojaDemoId}`,
+    token: authAdmin.access_token,
+    body: { ativa: true },
+  });
+  await assert.rejects(
+    () => mockRequest({ method: "GET", path: "/produtos", token: oauthAntes.data.access_token }),
+    (err) => err && err.status === 403
+  );
+  const oauthDepois = await fazerOAuthGoogle();
+  assert.equal(oauthDepois.status, 200);
+  const p2 = await mockRequest({ method: "GET", path: "/produtos", token: oauthDepois.data.access_token });
+  assert.equal(p2.status, 200);
+});
+
+test("HTML: pattern do slug compila com flag /v (Chromium/Edge) e respeita maxlength", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const slugInput = html.match(/<input[^>]*id="admin-nova-loja-slug"[^>]*>/);
+  assert.ok(slugInput, "Input #admin-nova-loja-slug deve existir");
+  const patternMatch = slugInput[0].match(/pattern="([^"]+)"/);
+  assert.ok(patternMatch, "Input #admin-nova-loja-slug deve ter atributo pattern");
+  const re = new RegExp(`^(?:${patternMatch[1]})$`, "v");
+  assert.equal(re.test("feira-central"), true);
+  assert.equal(re.test("Feira-Central"), false);
+  assert.equal(re.test("-invalido"), false);
+  assert.ok(slugInput[0].includes('maxlength="80"'), "Slug deve ter maxlength=80");
+
+  const nomeInput = html.match(/<input[^>]*id="admin-nova-loja-nome"[^>]*>/);
+  assert.ok(nomeInput && nomeInput[0].includes('maxlength="120"'), "Nome da loja deve ter maxlength=120");
 });

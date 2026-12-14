@@ -38,6 +38,7 @@ const state = {
   carrinho: new Map(), // item_id -> { item_id, nome, preco, quantidade }
   filaVendas: [],
   adminBarracas: [],
+  adminLojas: [],
   adminCotas: [],
   lojaBarracas: [],
   auditoriaPdv: [],
@@ -1459,7 +1460,7 @@ function bindEventos() {
 
       if (state.auth.role === "ADMIN") {
         state.filaVendas = [];
-        await carregarBarracasAdmin();
+        await Promise.all([carregarBarracasAdmin(), carregarLojasAdmin()]);
       } else if (state.auth.role === "LOJA") {
         state.filaVendas = [];
         await carregarBarracasLoja();
@@ -1576,15 +1577,22 @@ function bindEventos() {
   $("btn-confirmar-devolver-cota").addEventListener("click", confirmarDevolverCota);
   $("btn-devolver-tudo-cota").addEventListener("click", confirmarDevolverTudoCota);
 
-  // ADMIN Tabs (Barracas, Escrow Recovery, Auditoria Global)
+  // ADMIN Tabs (Lojas, Barracas, Escrow Recovery, Auditoria Global)
   const alternarAbaAdmin = (aba) => {
+    $("tab-admin-lojas")?.classList.toggle("active", aba === "lojas");
     $("tab-admin-barracas").classList.toggle("active", aba === "barracas");
     $("tab-admin-escrow").classList.toggle("active", aba === "escrow");
     $("tab-admin-auditoria").classList.toggle("active", aba === "auditoria");
+    $("admin-pane-lojas")?.classList.toggle("hidden", aba !== "lojas");
     $("admin-pane-barracas").classList.toggle("hidden", aba !== "barracas");
     $("admin-pane-escrow").classList.toggle("hidden", aba !== "escrow");
     $("admin-pane-auditoria").classList.toggle("hidden", aba !== "auditoria");
   };
+
+  $("tab-admin-lojas")?.addEventListener("click", () => {
+    alternarAbaAdmin("lojas");
+    carregarLojasAdmin();
+  });
 
   $("tab-admin-barracas").addEventListener("click", () => alternarAbaAdmin("barracas"));
 
@@ -1601,6 +1609,63 @@ function bindEventos() {
   $("btn-audit-admin-atualizar").addEventListener("click", () => carregarAuditoria("admin"));
   $("btn-audit-admin-filtrar").addEventListener("click", () => carregarAuditoria("admin"));
 
+  $("btn-admin-recarregar-lojas")?.addEventListener("click", carregarLojasAdmin);
+
+  const inputLojaNome = $("admin-nova-loja-nome");
+  const inputLojaSlug = $("admin-nova-loja-slug");
+  if (inputLojaNome && inputLojaSlug) {
+    inputLojaSlug.addEventListener("input", () => {
+      inputLojaSlug.dataset.manual = inputLojaSlug.value.trim() ? "1" : "";
+    });
+    inputLojaNome.addEventListener("input", () => {
+      if (inputLojaSlug.dataset.manual === "1") return;
+      const slugAuto = inputLojaNome.value
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 80);
+      inputLojaSlug.value = slugAuto;
+    });
+  }
+
+  $("form-criar-loja")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nome = $("admin-nova-loja-nome").value.trim();
+    const slug = $("admin-nova-loja-slug").value.trim().toLowerCase();
+    if (nome.length < 3 || slug.length < 3) {
+      toast("Informe nome e slug válidos (mínimo 3 caracteres).", "warning");
+      return;
+    }
+    try {
+      await api.adminCriarLoja({ nome, slug, ativa: true });
+      $("form-criar-loja").reset();
+      if (inputLojaSlug) inputLojaSlug.dataset.manual = "";
+      await carregarLojasAdmin();
+      toast(`Loja "${nome}" criada com sucesso!`, "success");
+    } catch (err) {
+      toast(`Erro ao criar loja: ${err.message}`, "error");
+    }
+  });
+
+  $("tabela-admin-lojas")?.addEventListener("click", async (e) => {
+    const btnToggle = e.target.closest(".btn-toggle-loja");
+    if (!btnToggle) return;
+    const novaAtiva = btnToggle.dataset.ativa !== "1";
+    const nomeLoja = btnToggle.dataset.nome || "esta loja";
+    if (!novaAtiva && !window.confirm(`Desativar "${nomeLoja}"? Todas as sessões ativas de barracas desta loja serão revogadas.`)) {
+      return;
+    }
+    try {
+      await api.adminAtualizarLoja(btnToggle.dataset.id, { ativa: novaAtiva });
+      await carregarLojasAdmin();
+      toast(novaAtiva ? `Loja "${nomeLoja}" reativada.` : `Loja "${nomeLoja}" desativada e sessões revogadas.`, "success");
+    } catch (err) {
+      toast(`Erro ao atualizar loja: ${err.message}`, "error");
+    }
+  });
+
   $("btn-admin-recarregar-barracas").addEventListener("click", carregarBarracasAdmin);
 
   $("form-criar-barraca").addEventListener("submit", async (e) => {
@@ -1611,13 +1676,16 @@ function bindEventos() {
       return;
     }
     try {
-      await api.adminCriarBarraca({
+      const lojaId = ($("admin-nova-barraca-loja")?.value || "").trim();
+      const payload = {
         nome: $("admin-nova-barraca-nome").value.trim(),
         login: $("admin-nova-barraca-login").value.trim(),
         senha,
-      });
+      };
+      if (lojaId) payload.loja_id = lojaId;
+      await api.adminCriarBarraca(payload);
       $("form-criar-barraca").reset();
-      await carregarBarracasAdmin();
+      await Promise.all([carregarBarracasAdmin(), carregarLojasAdmin()]);
       toast("Barraca criada com sucesso!", "success");
     } catch (err) {
       toast(`Erro ao criar barraca: ${err.message}`, "error");
@@ -1765,6 +1833,64 @@ function bindEventos() {
       toast(`Erro ao atualizar barraca: ${err.message}`, "error");
     }
   });
+}
+
+/* --- Funcoes ADMIN Lojas (Hierarquia 3 Níveis) --- */
+async function carregarLojasAdmin() {
+  try {
+    const resp = await api.adminListarLojas();
+    state.adminLojas = Array.isArray(resp.data) ? resp.data : [];
+    renderizarAdminLojas();
+  } catch (err) {
+    toast(`Erro ao carregar lojas: ${err.message}`, "error");
+  }
+}
+
+function renderizarAdminLojas() {
+  const selectLoja = $("admin-nova-barraca-loja");
+  if (selectLoja) {
+    const selecionada = selectLoja.value;
+    selectLoja.innerHTML =
+      `<option value="">Loja padrão</option>` +
+      state.adminLojas
+        .map(
+          (l) =>
+            `<option value="${esc(l.id)}">${esc(l.nome)} (${esc(l.slug || "—")})${l.ativa ? "" : " [Inativa]"}</option>`
+        )
+        .join("");
+    if (selecionada && state.adminLojas.some((l) => String(l.id) === String(selecionada))) {
+      selectLoja.value = selecionada;
+    }
+  }
+
+  const tbody = $("tabela-admin-lojas");
+  if (!tbody) return;
+  if (!state.adminLojas.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="color:var(--text-dim);">Nenhuma loja cadastrada.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = state.adminLojas
+    .map(
+      (l) => `
+      <tr>
+        <td><strong>${esc(l.nome)}</strong></td>
+        <td class="mono">${esc(l.slug || "—")}</td>
+        <td class="num">${Number(l.total_barracas ?? 0)}</td>
+        <td class="mono" style="font-size:0.78rem; color:var(--text-dim);">${esc(l.id)}</td>
+        <td>
+          <span class="badge ${l.ativa ? "badge-online" : "badge-offline"}">
+            ${l.ativa ? "Ativa" : "Inativa"}
+          </span>
+        </td>
+        <td>
+          <button type="button" class="btn btn-outline btn-toggle-loja" data-id="${esc(l.id)}" data-ativa="${l.ativa ? "1" : "0"}" data-nome="${esc(l.nome)}">
+            ${l.ativa ? "Desativar" : "Ativar"}
+          </button>
+        </td>
+      </tr>
+    `
+    )
+    .join("");
 }
 
 /* --- Funcoes LOJA (Hierarquia 3 Níveis — Issue #97) --- */
@@ -2107,6 +2233,7 @@ async function inicializar() {
   if (state.auth && !isOffline()) {
     if (state.auth.role === "ADMIN") {
       carregarBarracasAdmin();
+      carregarLojasAdmin();
     } else if (state.auth.role === "LOJA") {
       carregarBarracasLoja();
     } else {
