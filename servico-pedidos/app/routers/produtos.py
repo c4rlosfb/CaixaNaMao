@@ -9,10 +9,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.auth.jwt import TokenPayload
 from app.clients.estoque_client import EstoqueClient, StatusReestoque, get_estoque_client
+from app.clients.loja_client import LojaClient, get_loja_client
 from app.config import settings
 from app.dependencies import get_optional_user
 from app.schemas.produto import (
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/produtos", tags=["produtos"])
 
 EstoqueDep = Annotated[EstoqueClient, Depends(get_estoque_client)]
+LojaClientDep = Annotated[LojaClient, Depends(get_loja_client)]
 UsuarioOpcionalDep = Annotated[TokenPayload | None, Depends(get_optional_user)]
 
 
@@ -87,11 +89,13 @@ async def get_dev_tokens() -> dict[str, str]:
     ),
 )
 async def listar_produtos(
+    request: Request,
     estoque: EstoqueDep,
+    loja_client: LojaClientDep,
     current_user: UsuarioOpcionalDep = None,
     barraca_id: Annotated[
         uuid.UUID | None,
-        Query(description="Filtro opcional de barraca (apenas para role ADMIN)"),
+        Query(description="Filtro opcional de barraca (ADMIN ou LOJA para suas barracas)"),
     ] = None,
 ) -> list[ProdutoResponse]:
     """Retorna os produtos do tenant com os saldos atualizados de estoque em tempo real."""
@@ -102,14 +106,26 @@ async def listar_produtos(
                 detail="Autenticação necessária",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        tenant_id: uuid.UUID | None = BARRACA_PADRAO_ID
+        itens_catalogo = listar_catalogo_por_barraca(BARRACA_PADRAO_ID)
     elif current_user.is_admin:
-        tenant_id = barraca_id
+        itens_catalogo = listar_catalogo_por_barraca(barraca_id)
+    elif current_user.is_loja:
+        auth_header = request.headers.get("authorization", "")
+        barracas_loja = await loja_client.listar_barracas_autorizadas(auth_header)
+        if barraca_id is not None:
+            if barraca_id not in barracas_loja:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Barraca não pertence à sua loja",
+                )
+            itens_catalogo = listar_catalogo_por_barraca(barraca_id)
+        else:
+            itens_catalogo = [
+                p for p in listar_catalogo_por_barraca(None) if p["barraca_id"] in barracas_loja
+            ]
     else:
         # Usuário BARRACA nunca pode enxergar catálogo de outra barraca.
-        tenant_id = current_user.barraca_id
-
-    itens_catalogo = listar_catalogo_por_barraca(tenant_id)
+        itens_catalogo = listar_catalogo_por_barraca(current_user.barraca_id)
 
     async def _montar_produto(base: dict) -> ProdutoResponse:
         resumo = await estoque.consultar_item(base["id"], barraca_id=base["barraca_id"])
@@ -137,7 +153,9 @@ async def listar_produtos(
 )
 async def get_produto(
     produto_id: uuid.UUID,
+    request: Request,
     estoque: EstoqueDep,
+    loja_client: LojaClientDep,
     current_user: UsuarioOpcionalDep = None,
 ) -> ProdutoResponse:
     """Busca um produto no catálogo e seu saldo atual no estoque."""
@@ -155,16 +173,25 @@ async def get_produto(
             detail=f"Produto {produto_id} não encontrado no catálogo",
         )
 
-    tenant_esperado = (
-        BARRACA_PADRAO_ID
-        if current_user is None
-        else (None if current_user.is_admin else current_user.barraca_id)
-    )
-    if tenant_esperado is not None and base["barraca_id"] != tenant_esperado:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Produto {produto_id} não encontrado no catálogo",
+    if current_user is not None and current_user.is_loja:
+        auth_header = request.headers.get("authorization", "")
+        barracas_loja = await loja_client.listar_barracas_autorizadas(auth_header)
+        if base["barraca_id"] not in barracas_loja:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Produto pertence a uma barraca fora da sua loja",
+            )
+    else:
+        tenant_esperado = (
+            BARRACA_PADRAO_ID
+            if current_user is None
+            else (None if current_user.is_admin else current_user.barraca_id)
         )
+        if tenant_esperado is not None and base["barraca_id"] != tenant_esperado:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Produto {produto_id} não encontrado no catálogo",
+            )
 
     resumo = await estoque.consultar_item(produto_id, barraca_id=base["barraca_id"])
     qtd_disponivel = resumo.quantidade_disponivel if resumo is not None else 0

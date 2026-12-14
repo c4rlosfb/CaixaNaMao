@@ -41,6 +41,7 @@ const state = {
   adminLojas: [],
   adminCotas: [],
   lojaBarracas: [],
+  lojaBarracaSelecionada: null, // { id, nome }
   auditoriaPdv: [],
   auditoriaAdmin: [],
   auditoriaLoja: [],
@@ -1047,11 +1048,14 @@ async function encerrarSessaoLocal({ motivo = null } = {}) {
   state.sseStreamsAtivos.clear();
   const painelAsync = $("painel-pedido-async");
   if (painelAsync) painelAsync.classList.add("hidden");
+  const painelLojaDetalhe = $("loja-painel-barraca");
+  if (painelLojaDetalhe) painelLojaDetalhe.classList.add("hidden");
 
   state.auth = null;
   state.catalogo = [];
   state.filaVendas = [];
   state.lojaBarracas = [];
+  state.lojaBarracaSelecionada = null;
   state.auditoriaPdv = [];
   state.auditoriaAdmin = [];
   state.auditoriaLoja = [];
@@ -1830,6 +1834,11 @@ function bindEventos() {
   });
 
   $("tabela-loja-barracas")?.addEventListener("click", async (e) => {
+    const btnDetalhe = e.target.closest(".btn-loja-ver-detalhe");
+    if (btnDetalhe) {
+      await abrirDetalheBarracaLoja(btnDetalhe.dataset.id, btnDetalhe.dataset.nome || "Barraca");
+      return;
+    }
     const btnToggle = e.target.closest(".btn-loja-toggle-barraca");
     if (!btnToggle) return;
     const novaAtiva = btnToggle.dataset.ativa !== "1";
@@ -1840,6 +1849,17 @@ function bindEventos() {
     } catch (err) {
       toast(`Erro ao atualizar barraca: ${err.message}`, "error");
     }
+  });
+
+  $("btn-loja-detalhe-atualizar")?.addEventListener("click", () => {
+    if (state.lojaBarracaSelecionada) {
+      abrirDetalheBarracaLoja(state.lojaBarracaSelecionada.id, state.lojaBarracaSelecionada.nome);
+    }
+  });
+
+  $("btn-loja-detalhe-fechar")?.addEventListener("click", () => {
+    state.lojaBarracaSelecionada = null;
+    $("loja-painel-barraca")?.classList.add("hidden");
   });
 }
 
@@ -1931,11 +1951,209 @@ function renderizarBarracasLoja() {
         <td class="mono">${esc(b.login || "-")}</td>
         <td class="mono">${esc(String(b.id).slice(0, 8))}…</td>
         <td>${b.ativa ? '<span class="st-badge ok"><span class="st-dot"></span>Ativa</span>' : '<span class="st-badge err"><span class="st-dot"></span>Inativa</span>'}</td>
-        <td>
+        <td class="row-inline">
+          <button type="button" class="btn btn-anchor btn-sm btn-loja-ver-detalhe" data-id="${esc(b.id)}" data-nome="${esc(b.nome)}">
+            Produtos &amp; Vendas
+          </button>
           <button type="button" class="btn btn-outline btn-sm btn-loja-toggle-barraca" data-id="${esc(b.id)}" data-ativa="${b.ativa ? "1" : "0"}">
             ${b.ativa ? "Desativar" : "Reativar"}
           </button>
         </td>
+      </tr>
+    `
+    )
+    .join("");
+}
+
+async function carregarTodosPedidosBarraca(barracaId, { maxPaginas = 10, tamanhoPagina = 100 } = {}) {
+  const todos = [];
+  let totalApi = 0;
+  for (let pagina = 0; pagina < maxPaginas; pagina += 1) {
+    const offset = pagina * tamanhoPagina;
+    const resp = await api.listarPedidos({ barracaId, limit: tamanhoPagina, offset });
+    const lote = Array.isArray(resp.data?.items) ? resp.data.items : [];
+    totalApi = Number(resp.data?.total ?? todos.length + lote.length);
+    todos.push(...lote);
+    if (lote.length < tamanhoPagina || todos.length >= totalApi) {
+      break;
+    }
+  }
+  return { pedidos: todos, totalApi, truncado: totalApi > todos.length };
+}
+
+function limparDetalheBarracaLojaParaCarregamento() {
+  const zeros = [
+    ["loja-kpi-faturamento", "…"],
+    ["loja-kpi-pedidos", "…"],
+    ["loja-kpi-unidades", "Carregando…"],
+    ["loja-kpi-ticket", "…"],
+    ["loja-kpi-estoque", "…"],
+    ["loja-kpi-reservado", "…"],
+  ];
+  for (const [id, txt] of zeros) {
+    const el = $(id);
+    if (el) el.textContent = txt;
+  }
+  const graficoEl = $("loja-grafico-vendas");
+  if (graficoEl) {
+    graficoEl.innerHTML = `<div style="color:var(--text-dim); font-size:0.9rem; padding:10px 0;">Carregando produtos e histórico de vendas…</div>`;
+  }
+  const tbody = $("tabela-loja-detalhe-produtos");
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-dim);">Carregando catálogo e faturamento…</td></tr>`;
+  }
+}
+
+async function abrirDetalheBarracaLoja(barracaId, barracaNome) {
+  if (!barracaId) return;
+  if (isOffline()) {
+    toast("Modo Offline ativo: consulta de produtos e faturamento requer conexão.", "warning");
+    return;
+  }
+  state.lojaBarracaSelecionada = { id: barracaId, nome: barracaNome };
+  const painel = $("loja-painel-barraca");
+  const titulo = $("loja-detalhe-titulo");
+  if (painel) painel.classList.remove("hidden");
+  if (titulo) titulo.textContent = `Produtos & Faturamento — ${barracaNome}`;
+  limparDetalheBarracaLojaParaCarregamento();
+
+  try {
+    const [prodResp, pedInfo] = await Promise.all([
+      api.listarProdutos(barracaId),
+      carregarTodosPedidosBarraca(barracaId),
+    ]);
+    // Descarta resposta antiga caso o operador tenha trocado de barraca ou fechado o painel
+    if (state.lojaBarracaSelecionada?.id !== barracaId) return;
+    const produtos = Array.isArray(prodResp.data) ? prodResp.data : [];
+    renderizarDetalheBarracaLoja(produtos, pedInfo.pedidos, {
+      totalApi: pedInfo.totalApi,
+      truncado: pedInfo.truncado,
+    });
+    painel?.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    if (state.lojaBarracaSelecionada?.id !== barracaId) return;
+    const graficoEl = $("loja-grafico-vendas");
+    if (graficoEl) {
+      graficoEl.innerHTML = `<div style="color:var(--danger, #c0392b); font-size:0.9rem; padding:10px 0;">Falha ao carregar dados: ${esc(err.message || "Erro de rede")}</div>`;
+    }
+    const tbody = $("tabela-loja-detalhe-produtos");
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-dim);">Não foi possível carregar os dados desta barraca.</td></tr>`;
+    }
+    toast(`Erro ao carregar dados da barraca: ${err.message || "Falha de rede"}`, "error");
+  }
+}
+
+function renderizarDetalheBarracaLoja(produtos, pedidos, { totalApi = pedidos.length, truncado = false } = {}) {
+  const confirmados = pedidos.filter((p) => String(p.status || "").toUpperCase() === "CONFIRMADO");
+  let faturamentoTotal = 0;
+  let unidadesVendidas = 0;
+  const vendasPorItem = new Map(); // item_id -> { qtd, receita }
+
+  for (const ped of confirmados) {
+    faturamentoTotal += Number(ped.total || 0);
+    for (const it of ped.itens || []) {
+      const id = String(it.item_id || "");
+      const qtd = Number(it.quantidade || 0);
+      const precoUnit = Number(it.preco_unitario || 0);
+      const sub = Number(it.subtotal || qtd * precoUnit);
+      unidadesVendidas += qtd;
+      const atual = vendasPorItem.get(id) || { qtd: 0, receita: 0 };
+      atual.qtd += qtd;
+      atual.receita += sub;
+      vendasPorItem.set(id, atual);
+    }
+  }
+
+  const qtdPedidos = confirmados.length;
+  const ticketMedio = qtdPedidos > 0 ? faturamentoTotal / qtdPedidos : 0;
+  const estoqueDisp = produtos.reduce((acc, p) => acc + Number(p.quantidade_disponivel || 0), 0);
+  const estoqueRes = produtos.reduce((acc, p) => acc + Number(p.quantidade_reservada || 0), 0);
+
+  const elFat = $("loja-kpi-faturamento");
+  const elPed = $("loja-kpi-pedidos");
+  const elUni = $("loja-kpi-unidades");
+  const elTik = $("loja-kpi-ticket");
+  const elEst = $("loja-kpi-estoque");
+  const elRes = $("loja-kpi-reservado");
+  if (elFat) elFat.textContent = moeda(faturamentoTotal);
+  if (elPed) elPed.textContent = String(qtdPedidos);
+  if (elUni) elUni.textContent = `${unidadesVendidas} un vendidas`;
+  if (elTik) elTik.textContent = moeda(ticketMedio);
+  if (elEst) elEst.textContent = `${estoqueDisp} un`;
+  if (elRes) elRes.textContent = `${estoqueRes} em cota`;
+
+  // Monta séries consolidadas por produto
+  const series = produtos
+    .map((p) => {
+      const stat = vendasPorItem.get(String(p.id)) || { qtd: 0, receita: 0 };
+      return {
+        id: p.id,
+        nome: p.nome,
+        descricao: p.descricao || "",
+        preco: Number(p.preco || 0),
+        disp: Number(p.quantidade_disponivel || 0),
+        res: Number(p.quantidade_reservada || 0),
+        qtdVendida: stat.qtd,
+        receita: stat.receita,
+      };
+    })
+    .sort((a, b) => b.receita - a.receita || b.disp - a.disp);
+
+  // Gráfico de barras horizontais (HTML/CSS puro)
+  const graficoEl = $("loja-grafico-vendas");
+  const graficoSub = $("loja-grafico-sub");
+  if (graficoEl) {
+    const comVendas = series.filter((s) => s.receita > 0);
+    if (!comVendas.length) {
+      if (graficoSub) graficoSub.textContent = "Nenhuma venda confirmada registrada para esta barraca ainda";
+      graficoEl.innerHTML = `<div style="color:var(--text-dim); font-size:0.9rem; padding:10px 0;">Realize vendas nesta barraca (modo online/async ou offline sincronizado) para visualizar o gráfico de faturamento por produto.</div>`;
+    } else {
+      const maxReceita = Math.max(...comVendas.map((s) => s.receita), 0.01);
+      if (graficoSub) {
+        const avisoParcial = truncado ? ` · Base parcial (${pedidos.length} de ${totalApi} pedidos)` : "";
+        graficoSub.textContent = `${comVendas.length} produto(s) com vendas · Total ${moeda(faturamentoTotal)}${avisoParcial}`;
+      }
+      graficoEl.innerHTML = `<div style="display:flex; flex-direction:column; gap:10px;">${comVendas
+        .map((s) => {
+          const pctLargura = Math.max(4, Math.round((s.receita / maxReceita) * 100));
+          const pctTotal = faturamentoTotal > 0 ? Math.round((s.receita / faturamentoTotal) * 100) : 0;
+          return `
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:4px; font-size:0.86rem;">
+                <strong>${esc(s.nome)}</strong>
+                <span class="mono" style="color:var(--text-dim);">${s.qtdVendida} un · <strong style="color:var(--text);">${moeda(s.receita)}</strong> (${pctTotal}%)</span>
+              </div>
+              <div class="q-track" style="height:10px;">
+                <div class="q-fill" style="width:${pctLargura}%; height:100%;"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}</div>`;
+    }
+  }
+
+  // Tabela de produtos & receita
+  const tbody = $("tabela-loja-detalhe-produtos");
+  if (!tbody) return;
+  if (!series.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-dim);">Nenhum produto cadastrado no catálogo desta barraca.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = series
+    .map(
+      (s) => `
+      <tr>
+        <td>
+          <strong>${esc(s.nome)}</strong>
+          ${s.descricao ? `<br /><span style="font-size:0.78rem; color:var(--text-dim);">${esc(s.descricao)}</span>` : ""}
+        </td>
+        <td class="mono">${moeda(s.preco)}</td>
+        <td class="num">${s.disp} un</td>
+        <td class="num">${s.res} un</td>
+        <td class="num">${s.qtdVendida} un</td>
+        <td class="mono"><strong>${moeda(s.receita)}</strong></td>
       </tr>
     `
     )

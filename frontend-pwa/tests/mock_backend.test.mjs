@@ -423,3 +423,143 @@ test("HTML: pattern do slug compila com flag /v (Chromium/Edge) e respeita maxle
   const nomeInput = html.match(/<input[^>]*id="admin-nova-loja-nome"[^>]*>/);
   assert.ok(nomeInput && nomeInput[0].includes('maxlength="120"'), "Nome da loja deve ter maxlength=120");
 });
+
+test("Perfil LOJA consulta produtos e pedidos (faturamento) das suas barracas e recebe 403 para outra loja", async () => {
+  const authAdmin = await loginDemo("admin", "admin123");
+  const authLoja = await loginDemo("loja", "loja123");
+  const authB1 = await loginDemo("barraca01", "123456");
+
+  // Faz 1 venda na barraca01 (2 Coxinhas = R$ 11.00)
+  const prodsB1 = await mockRequest({ method: "GET", path: "/produtos", token: authB1.access_token });
+  const coxinha = prodsB1.data.find((p) => p.nome === "Coxinha");
+  const venda = await mockRequest({
+    method: "POST",
+    path: "/pedidos/async",
+    token: authB1.access_token,
+    body: { itens: [{ item_id: coxinha.id, quantidade: 2, preco_unitario: "5.50" }] },
+  });
+  assert.equal(venda.status, 202);
+
+  // LOJA consulta produtos e pedidos da barraca01 -> 200 com faturamento 11.00
+  const lojaProds = await mockRequest({
+    method: "GET",
+    path: `/produtos?barraca_id=${authB1.barraca_id}`,
+    token: authLoja.access_token,
+  });
+  assert.equal(lojaProds.status, 200);
+  assert.ok(lojaProds.data.length >= 4);
+
+  const lojaPeds = await mockRequest({
+    method: "GET",
+    path: `/pedidos?barraca_id=${authB1.barraca_id}&limit=100`,
+    token: authLoja.access_token,
+  });
+  assert.equal(lojaPeds.status, 200);
+  assert.equal(lojaPeds.data.total, 1);
+  assert.equal(lojaPeds.data.items[0].total, "11.00");
+
+  // Cria uma 2ª loja + barraca nela pelo ADMIN e confirma que loja01 recebe 403 ao tentar inspecioná-la
+  const loja2 = await mockRequest({
+    method: "POST",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+    body: { nome: "Outra Loja", slug: "outra-loja", ativa: true },
+  });
+  const bOutra = await mockRequest({
+    method: "POST",
+    path: "/auth/admin/barracas",
+    token: authAdmin.access_token,
+    body: { nome: "Barraca Outra", login: "outra01", senha: "senha1234", loja_id: loja2.data.id },
+  });
+
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: `/produtos?barraca_id=${bOutra.data.id}`,
+        token: authLoja.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: `/pedidos?barraca_id=${bOutra.data.id}`,
+        token: authLoja.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+});
+
+test("Modo Demo: sync offline persiste total/itens/status e paginação >100 pedidos não trunca faturamento", async () => {
+  const authLoja = await loginDemo("loja", "loja123");
+  const authB1 = await loginDemo("barraca01", "123456");
+  const prods = await mockRequest({ method: "GET", path: "/produtos", token: authB1.access_token });
+  const coxinha = prods.data.find((p) => p.nome === "Coxinha");
+
+  // 1) Venda offline sincronizada grava total, itens e status CONFIRMADO
+  const tid = "term-sync-faturamento";
+  await mockRequest({
+    method: "POST",
+    path: "/estoque/cotas/alocar",
+    token: authB1.access_token,
+    body: { terminal_id: tid, itens: [{ item_id: coxinha.id, quantidade: 2 }] },
+  });
+  const sync = await mockRequest({
+    method: "POST",
+    path: "/pedidos/sincronizar-offline",
+    token: authB1.access_token,
+    body: {
+      terminal_id: tid,
+      vendas: [
+        {
+          pedido_id: "77777777-7777-4777-8777-777777777771",
+          criado_em_offline: new Date().toISOString(),
+          itens: [{ item_id: coxinha.id, quantidade: 2, preco_unitario: "5.50" }],
+        },
+      ],
+    },
+  });
+  assert.equal(sync.status, 200);
+  const pedsSync = await mockRequest({
+    method: "GET",
+    path: `/pedidos?barraca_id=${authB1.barraca_id}&limit=100`,
+    token: authLoja.access_token,
+  });
+  assert.equal(pedsSync.data.total, 1);
+  assert.equal(pedsSync.data.items[0].status, "CONFIRMADO");
+  assert.equal(pedsSync.data.items[0].total, "11.00");
+  assert.equal(pedsSync.data.items[0].itens.length, 1);
+
+  // 2) Simula 105 pedidos na barraca para validar paginação completa (offset 0 + offset 100)
+  const raw = JSON.parse(globalThis.localStorage.getItem("caixanamao_demo_backend_v1"));
+  for (let i = 0; i < 104; i += 1) {
+    raw.pedidos.push({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      pedido_id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      barraca_id: authB1.barraca_id,
+      status: "CONFIRMADO",
+      total: "10.00",
+      itens: [{ item_id: coxinha.id, quantidade: 1, preco_unitario: "10.00" }],
+      criado_em: new Date().toISOString(),
+    });
+  }
+  globalThis.localStorage.setItem("caixanamao_demo_backend_v1", JSON.stringify(raw));
+
+  const pag1 = await mockRequest({
+    method: "GET",
+    path: `/pedidos?barraca_id=${authB1.barraca_id}&limit=100&offset=0`,
+    token: authLoja.access_token,
+  });
+  const pag2 = await mockRequest({
+    method: "GET",
+    path: `/pedidos?barraca_id=${authB1.barraca_id}&limit=100&offset=100`,
+    token: authLoja.access_token,
+  });
+  assert.equal(pag1.data.total, 105);
+  assert.equal(pag1.data.items.length, 100);
+  assert.equal(pag2.data.items.length, 5);
+  const somaTotal = [...pag1.data.items, ...pag2.data.items].reduce((acc, p) => acc + Number(p.total), 0);
+  assert.equal(somaTotal, 1051);
+});

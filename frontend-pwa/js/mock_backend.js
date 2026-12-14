@@ -366,9 +366,73 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     };
   }
 
-  if (method === "GET" && path === "/produtos") {
+  if (method === "GET" && (path === "/produtos" || path.startsWith("/produtos?"))) {
+    const queryStr = path.includes("?") ? path.split("?")[1] : "";
+    const params = new URLSearchParams(queryStr);
+    const barracaFiltro = params.get("barraca_id");
+    if (user.role === "ADMIN") {
+      const itens = barracaFiltro
+        ? estado.itens.filter((i) => String(i.barraca_id) === String(barracaFiltro))
+        : estado.itens;
+      return { status: 200, correlationId: cid, data: itens };
+    }
+    if (user.role === "LOJA") {
+      const barracasLoja = new Set(
+        estado.barracas.filter((b) => String(b.loja_id) === String(user.loja_id)).map((b) => String(b.id))
+      );
+      if (barracaFiltro) {
+        if (!barracasLoja.has(String(barracaFiltro))) {
+          throw { status: 403, message: "Barraca não pertence à sua loja." };
+        }
+        return {
+          status: 200,
+          correlationId: cid,
+          data: estado.itens.filter((i) => String(i.barraca_id) === String(barracaFiltro)),
+        };
+      }
+      return {
+        status: 200,
+        correlationId: cid,
+        data: estado.itens.filter((i) => barracasLoja.has(String(i.barraca_id))),
+      };
+    }
     const itens = estado.itens.filter((i) => i.barraca_id === user.barraca_id);
     return { status: 200, correlationId: cid, data: itens };
+  }
+
+  if (method === "GET" && (path === "/pedidos" || path.startsWith("/pedidos?"))) {
+    const queryStr = path.includes("?") ? path.split("?")[1] : "";
+    const params = new URLSearchParams(queryStr);
+    const barracaFiltro = params.get("barraca_id");
+    const limit = Math.min(100, Math.max(1, Number(params.get("limit") || 20)));
+    const offset = Math.max(0, Number(params.get("offset") || 0));
+    let filtrados = [];
+    if (user.role === "LOJA") {
+      if (barracaFiltro) {
+        const barracasLoja = new Set(
+          estado.barracas.filter((b) => String(b.loja_id) === String(user.loja_id)).map((b) => String(b.id))
+        );
+        if (!barracasLoja.has(String(barracaFiltro))) {
+          throw { status: 403, message: "Barraca não pertence à sua loja." };
+        }
+        filtrados = estado.pedidos.filter((p) => String(p.barraca_id) === String(barracaFiltro));
+      } else {
+        filtrados = [];
+      }
+    } else if (user.role === "ADMIN") {
+      filtrados = barracaFiltro
+        ? estado.pedidos.filter((p) => String(p.barraca_id) === String(barracaFiltro))
+        : estado.pedidos;
+    } else {
+      filtrados = estado.pedidos.filter((p) => String(p.barraca_id) === String(user.barraca_id));
+    }
+    const ordenados = [...filtrados].sort((a, b) => String(b.criado_em || "").localeCompare(String(a.criado_em || "")));
+    const slice = ordenados.slice(offset, offset + limit).map((p) => ({
+      ...p,
+      id: p.id || p.pedido_id,
+      status: p.status || "CONFIRMADO",
+    }));
+    return { status: 200, correlationId: cid, data: { total: filtrados.length, items: slice } };
   }
 
   const matchCotas = path.match(/^\/estoque\/cotas\/([^/]+)$/);
@@ -436,17 +500,39 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
         resultados.push({ pedido_id: venda.pedido_id, status: "ERRO_COTA_INSUFICIENTE", mensagem: "Cota insuficiente no servidor." });
         continue;
       }
+      let totalVenda = 0;
+      const itensGravados = [];
       for (const it of venda.itens || []) {
         const cota = estado.cotas.find(
           (c) => c.barraca_id === user.barraca_id && c.terminal_id === terminal_id && c.item_id === it.item_id
         );
         cota.quantidade_alocada -= it.quantidade;
         const itemDb = estado.itens.find((i) => i.id === it.item_id && i.barraca_id === user.barraca_id);
+        const precoUnit = Number(it.preco_unitario ?? itemDb?.preco ?? 0);
+        const qtd = Number(it.quantidade || 0);
+        const sub = precoUnit * qtd;
+        totalVenda += sub;
+        itensGravados.push({
+          item_id: it.item_id,
+          quantidade: qtd,
+          preco_unitario: precoUnit.toFixed(2),
+          subtotal: sub.toFixed(2),
+        });
         if (itemDb) {
-          itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - it.quantidade);
+          itemDb.quantidade_reservada = Math.max(0, itemDb.quantidade_reservada - qtd);
         }
       }
-      estado.pedidos.push({ pedido_id: venda.pedido_id, barraca_id: user.barraca_id, terminal_id, criado_em_offline: venda.criado_em_offline });
+      estado.pedidos.push({
+        id: venda.pedido_id,
+        pedido_id: venda.pedido_id,
+        barraca_id: user.barraca_id,
+        terminal_id,
+        status: "CONFIRMADO",
+        total: totalVenda.toFixed(2),
+        itens: itensGravados,
+        criado_em: venda.criado_em_offline || new Date().toISOString(),
+        criado_em_offline: venda.criado_em_offline,
+      });
       resultados.push({ pedido_id: venda.pedido_id, status: "SINCRONIZADO" });
     }
     registrarAuditDemo(estado, {

@@ -909,6 +909,85 @@
                 </table>
               </div>
             </section>
+
+            <!-- Painel Gerencial da Barraca Selecionada (Produtos, Estoque & Faturamento) -->
+            <section id="loja-painel-barraca" class="hidden" style="margin-top:20px;">
+              <div class="page-header" style="margin-bottom:14px;">
+                <div>
+                  <h2 id="loja-detalhe-titulo" class="page-title" style="font-size:1.25rem;">Produtos &amp; Faturamento</h2>
+                  <p class="page-sub">
+                    Saldo em tempo real via gRPC (<code>GET /produtos</code>) e faturamento lido da <code>postgres-replica</code> (<code>GET /pedidos</code>).
+                  </p>
+                </div>
+                <div class="toolbar">
+                  <button id="btn-loja-detalhe-atualizar" type="button" class="btn btn-outline">Atualizar Dados</button>
+                  <button id="btn-loja-detalhe-fechar" type="button" class="btn btn-outline">Fechar</button>
+                </div>
+              </div>
+
+              <div class="kpi-ribbon" style="grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));">
+                <div class="kpi-card pos">
+                  <div>
+                    <div class="kpi-label">Faturamento Confirmado</div>
+                    <div id="loja-kpi-faturamento" class="kpi-value mono">R$ 0,00</div>
+                  </div>
+                  <span class="kpi-pill pos">Read-Replica</span>
+                </div>
+                <div class="kpi-card anchor">
+                  <div>
+                    <div class="kpi-label">Pedidos Confirmados</div>
+                    <div id="loja-kpi-pedidos" class="kpi-value num">0</div>
+                  </div>
+                  <span id="loja-kpi-unidades" class="kpi-pill anchor num">0 un vendidas</span>
+                </div>
+                <div class="kpi-card gold">
+                  <div>
+                    <div class="kpi-label">Ticket Médio</div>
+                    <div id="loja-kpi-ticket" class="kpi-value mono">R$ 0,00</div>
+                  </div>
+                  <span class="kpi-pill gold">Por venda</span>
+                </div>
+                <div class="kpi-card">
+                  <div>
+                    <div class="kpi-label">Estoque Disponível</div>
+                    <div id="loja-kpi-estoque" class="kpi-value num">0 un</div>
+                  </div>
+                  <span id="loja-kpi-reservado" class="kpi-pill num">0 em cota</span>
+                </div>
+              </div>
+
+              <section class="surface-card" style="margin-bottom:18px;">
+                <div class="sec-head" style="margin-bottom:12px;">
+                  <span class="sec-kicker">Desempenho de Vendas por Produto</span>
+                  <span id="loja-grafico-sub" class="sec-hint">Participação no faturamento confirmado</span>
+                </div>
+                <div id="loja-grafico-vendas"></div>
+              </section>
+
+              <section class="table-card">
+                <div class="table-head">
+                  <div>
+                    <h3 class="table-title">Produtos &amp; Estoque da Barraca</h3>
+                    <p class="table-sub">Catálogo ativo, saldo central, cotas Escrow e receita acumulada por item.</p>
+                  </div>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Produto</th>
+                        <th>Preço</th>
+                        <th>Saldo Central</th>
+                        <th>Em Cota (Escrow)</th>
+                        <th>Qtd. Vendida</th>
+                        <th>Faturamento</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tabela-loja-detalhe-produtos"></tbody>
+                  </table>
+                </div>
+              </section>
+            </section>
           </div>
 
           <!-- Aba 2: Auditoria da Loja -->
