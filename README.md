@@ -6,4 +6,6 @@ Uma plataforma distribuída projetada para auxiliar vendedores ambulantes no ger
 - [Arquitetura e componentes](docs/arquitetura.md)
 - [Relatório técnico final](docs/relatorio-tecnico-final.md)
 - [Decisões técnicas (ADRs)](docs/decisoes-tecnicas.md)
+- [Responsabilidades e justificativas](docs/responsabilidades.md)
+- [Roteiro de demonstração — Sprint 6](docs/roteiro-demonstracao-sprint6.md)
 - [Deploy na AWS](docs/deploy-aws.md)

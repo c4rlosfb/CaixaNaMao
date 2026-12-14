@@ -1,10 +1,10 @@
 # Distribuição de Responsabilidades e Justificativas Técnicas
 
 > **Projeto:** CaixaNaMao  
-> **Sprint:** 1–5  
+> **Sprint:** 1–6
 > **Autor:** EduardoTenorioNunes (Eduardo Tenório Nunes)  
 > **Status:** Aprovado pela equipe  
-> **Última atualização:** 2026-11-29
+> **Última atualização:** 2026-12-14
 
 ---
 
@@ -21,9 +21,9 @@ Este documento atende à issue **#4 — [Issue 3] Distribuição de responsabili
 
 | Membro | Papel principal | Foco principal |
 | --- | --- | --- |
-| **c4rlosfb** | Tech Lead / Arquitetura e Backend | Serviços de Pedidos e Estoque, contratos gRPC, Padrão Escrow e Batch Sync Offline, padrões transversais (UUID, Circuit Breaker, notificações SQS) |
-| **LuanCasDias** | Infraestrutura, Operação e Frontend/PWA | Docker/docker-compose, AWS (`t3.micro`, API Gateway HTTPS, Auto Scaling), PWA Offline-First (`Service Worker` + `IndexedDB`) |
-| **EduardoTenorioNunes** | Documentação Técnica, Dados e Segurança | Documentos e diagramas, PostgreSQL com replicação e schema Multi-Tenant/Cotas, Redis Lock, JWT com RBAC (`ADMIN`/`BARRACA`) e TLS |
+| **c4rlosfb** | Tech Lead / Arquitetura e Backend | Serviços de Pedidos e Estoque, contratos gRPC, Padrão Escrow e Batch Sync Offline, fila de comandos/SSE, réplicas e padrões transversais (UUID, Circuit Breaker, notificações SQS) |
+| **LuanCasDias** | Infraestrutura, Operação e Frontend/PWA | Docker/docker-compose, AWS (`t3.micro`, API Gateway HTTPS, Auto Scaling), overlay de réplicas/tuning de RAM, CI, PWA Offline-First (`Service Worker` + `IndexedDB`) |
+| **EduardoTenorioNunes** | Documentação Técnica, Dados e Segurança | Documentos e diagramas, PostgreSQL com replicação/read-replica, schema Multi-Tenant/Cotas, Redis Lock, JWT com RBAC de três níveis (`ADMIN`/`LOJA`/`BARRACA`), auditoria SQS e TLS |
 
 A atribuição por área segue o board do projeto; o balanceamento é revisitado na planning de cada sprint e mudanças são registradas nas issues.
 
@@ -35,13 +35,13 @@ A atribuição por área segue o board do projeto; o balanceamento é revisitado
 
 | Área | Responsável principal | Revisão padrão |
 | --- | --- | --- |
-| Arquitetura e ADRs (ADR-001 a ADR-010) | c4rlosfb | EduardoTenorioNunes |
+| Arquitetura e ADRs (ADR-001 a ADR-015) | c4rlosfb | EduardoTenorioNunes |
 | Serviços de Pedidos e Estoque (REST + gRPC), contratos `.proto`, Padrão Escrow e Sync Offline | c4rlosfb | EduardoTenorioNunes |
-| Infraestrutura local (Docker/compose), Deploy AWS (`t3.micro` + HTTPS) e Aplicativo Cliente PWA Offline-First | LuanCasDias | c4rlosfb |
+| Infraestrutura local (Docker/compose), Deploy AWS (`t3.micro` + HTTPS), réplicas e CI | LuanCasDias | c4rlosfb |
 | Banco de dados, consistência e Multi-Tenancy (`estoque_db`, `cotas_terminais`, replicação, Redis Lock) | EduardoTenorioNunes | c4rlosfb |
-| Autenticação (JWT com RBAC `ADMIN`/`BARRACA`) e segurança (TLS/HTTPS) | EduardoTenorioNunes | c4rlosfb |
+| Autenticação (JWT com RBAC `ADMIN`/`LOJA`/`BARRACA`), hierarquia de lojas, auditoria SQS e segurança (TLS/HTTPS) | EduardoTenorioNunes | c4rlosfb |
 | Documentação técnica e diagramas | EduardoTenorioNunes | c4rlosfb |
-| Serviço de Notificações (SQS) e Circuit Breaker | c4rlosfb | EduardoTenorioNunes |
+| Serviço de Notificações (SQS), Circuit Breaker e fluxo assíncrono de pedidos | c4rlosfb | EduardoTenorioNunes |
 | Demonstração final e integração | Todos | — |
 
 ### 3.2 Por sprint (rastreabilidade com o board)
@@ -77,6 +77,15 @@ A atribuição por área segue o board do projeto; o balanceamento é revisitado
 | 5 | #21 | Revisão de código e validação da orquestração Docker | LuanCasDias |
 | 5 | #22 | Ambiente e roteiro da demonstração prática | Todos |
 | 5 | #54 | Deploy do PWA (Multi-Stage `nginx:alpine`) + Stack Completa na EC2 `t3.micro` com HTTPS | LuanCasDias |
+| 6 | #90 | Hierarquia v2 em 3 níveis (`ADMIN` → `LOJA` → `BARRACA`), banco/Auth/RBAC | EduardoTenorioNunes |
+| 6 | #91 | Unificação gRPC Pedidos ↔ Estoque e remoção do acoplamento HTTP de reestoque | c4rlosfb |
+| 6 | #92 | Réplicas de backend, gRPC round-robin, `X-Instance-ID` e histórico compartilhado em Redis | c4rlosfb |
+| 6 | #93 | Overlay de réplicas, DNS dinâmico no Nginx e tuning de RAM para `t3.micro` | LuanCasDias |
+| 6 | #94 | Pipeline GitHub Actions de validação de backend, PWA e infraestrutura | LuanCasDias |
+| 6 | #95 | Fila de comandos SQS na entrada, `202 Accepted`, competing consumers e SSE | c4rlosfb |
+| 6 | #96 | Consumidor SQS de auditoria e roteamento de leituras para `postgres-replica` | EduardoTenorioNunes |
+| 6 | #97 | Suporte ao perfil LOJA e fluxo assíncrono/SSE no PWA | LuanCasDias |
+| 6 | #98 | Atualização da arquitetura, ADRs e roteiro de demonstração da Sprint 6 | EduardoTenorioNunes |
 
 ### 3.3 Fluxo de colaboração
 
@@ -106,6 +115,11 @@ As decisões estruturais estão registradas nos **ADRs** (`docs/decisoes-tecnica
 | Multi-Tenancy por Barraca, RBAC (`ADMIN`/`BARRACA`) e `terminal_id` | Isolamento lógico por `barraca_id` no banco e no Redis Lock (`lock:estoque:{barraca_id}:{item_id}`), login compartilhado por barraca com distinção de aparelho via `terminal_id` e recuperação administrativa de cotas | ADR-008 |
 | Operação Offline-First via Padrão Escrow e PWA (`IndexedDB`) | Alocação prévia de cota por `terminal_id` torna conflitos offline matematicamente impossíveis; sincronização em lote idempotente por `pedido_id` (UUIDv4) ao reconectar | ADR-009 |
 | Deploy PWA em Contexto Seguro (HTTPS) e Otimização na `t3.micro` | Terminação HTTPS via AWS API Gateway + TLS para habilitar Service Workers fora de `localhost`, URL da API configurável em runtime para o IP efêmero do Sandbox e container estático `nginx:alpine` (~5–15 MB RAM, sem Node dev na EC2) | ADR-010 |
+| OAuth 2.0 + PKCE e auditoria append-only | Autorização delegada sem expor `client_secret`, `state` one-time e trilha imutável com escopo de tenant | ADR-011 |
+| Roadmap v2 | Planejamento de SaaS, CI/CD, TLS 443 e HA sem alterar os contratos da entrega acadêmica | ADR-012 |
+| Mensageria na entrada + SSE + auditoria SQS | Fila de comandos Standard com competing consumers reduz o acoplamento do `POST /pedidos`; SSE usa histórico em Redis; auditoria é assíncrona e idempotente | ADR-013 |
+| Réplicas + DNS dinâmico + tuning `t3.micro` | Duas réplicas por serviço sem portas públicas, borda nginx com resolver do Compose, gRPC `round_robin`, Redis compartilhado e orçamento de RAM | ADR-014 |
+| gRPC unificado + leitura na réplica | `Reestocar` no contrato gRPC; `GET /pedidos` e `GET /audit/acoes` podem usar `DATABASE_READ_URL`, com falha explícita se a réplica estiver configurada e indisponível | ADR-015 |
 
 ### 4.2 Escolhas complementares (não cobertas por ADR)
 
@@ -119,8 +133,9 @@ As decisões estruturais estão registradas nos **ADRs** (`docs/decisoes-tecnica
 
 ## 5. Referências
 
-- [`docs/arquitetura.md`](./arquitetura.md) — Definição e planejamento da arquitetura (Issue #2);
-- [`docs/decisoes-tecnicas.md`](./decisoes-tecnicas.md) — Architecture Decision Records (Issue #2);
-- Board do projeto — milestones Sprint 1–5 com as respectivas issues e responsáveis.
+- [`docs/arquitetura.md`](./arquitetura.md) — Definição e planejamento da arquitetura (Issue #2, atualizada na Sprint 6);
+- [`docs/decisoes-tecnicas.md`](./decisoes-tecnicas.md) — Architecture Decision Records (ADR-001 a ADR-015);
+- [`docs/roteiro-demonstracao-sprint6.md`](./roteiro-demonstracao-sprint6.md) — roteiro e evidências da Sprint 6;
+- Board do projeto — milestones Sprint 1–6 com as respectivas issues e responsáveis.
 
-> **Nota:** os ADRs-008 a ADR-010 foram acrescentados em 2026-11-29 para cobrir o escopo das Sprints 4 e 5 (issues #14, #15, #18, #50–#54) e são referência obrigatória das entregas daquelas sprints.
+> **Nota:** os ADRs-008 a ADR-010 cobrem as Sprints 4 e 5; os ADRs-011 a ADR-015 registram OAuth/auditoria, o roadmap v2 e as decisões da Sprint 6. A matriz de rastreabilidade acima inclui as issues #90–#98.

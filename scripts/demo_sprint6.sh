@@ -11,7 +11,12 @@
 #
 # Pré-requisito: stack rodando com o overlay de réplicas (em dev local use --profile localstack):
 #   docker compose -f docker-compose.yml -f docker-compose.tls.yml \
-#                  -f docker-compose.replicas.yml --profile localstack up -d --build
+#                  -f docker-compose.replicas.yml -f docker-compose.demo.yml \
+#                  --profile localstack up -d --build
+#   curl -kfsS -X POST https://localhost:8443/produtos/reestocar
+#
+# O overlay demo é necessário para o reestoque dos itens de exemplo; sem ele,
+# ajuste ITEM_ID para um item já existente no catálogo.
 #
 # O script demonstra em um comando:
 #   1. Alternância do header `X-Instance-ID` entre réplicas em `/health`;

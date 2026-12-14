@@ -1,141 +1,136 @@
 # Documento de Definição e Planejamento da Arquitetura
 
-> **Projeto:** CaixaNaMao  
-> **Sprint:** 5 — consolidação da entrega final
+> **Projeto:** CaixaNaMão
+> **Sprint:** 6 — fechamento da arquitetura de réplicas, mensageria e hierarquia
 > **Autor:** c4rlosfb; revisão da equipe CaixaNaMão
-> **Status:** Aprovado — arquitetura implementada e validada
-> **Última atualização:** 2026-12-07
+> **Status:** Aprovado — arquitetura implementada e validada localmente
+> **Última atualização:** 2026-12-14
 
 ---
 
 ## 1. Visão Geral
 
-O **CaixaNaMao** é uma plataforma distribuída para auxiliar vendedores ambulantes no
-gerenciamento de estoque e processamento de pedidos em tempo real. Terminais móveis de
-múltiplos vendedores se comunicam com o sistema de forma concorrente; a arquitetura
-deve garantir que dois vendedores nunca consigam confirmar a venda do mesmo item esgotado.
+O **CaixaNaMão** é uma plataforma distribuída para vendedores ambulantes. Terminais
+móveis (PWA) operam o PDV online e offline; a API coordena estoque, pedidos,
+autenticação e notificações. A Sprint 6 acrescentou três mudanças estruturais:
+
+1. **mensageria na entrada** — `POST /pedidos/async` responde `202 Accepted` e
+   publica um comando SQS para um worker com *competing consumers*; o
+   acompanhamento é feito por SSE;
+2. **réplicas horizontais** — os quatro microsserviços sobem com duas réplicas
+   cada no overlay de produção/homologação, atrás de uma borda nginx com DNS
+   dinâmico; o tráfego interno Pedidos → Estoque usa gRPC com `round_robin`;
+3. **hierarquia de três níveis** — `ADMIN → LOJA → BARRACA`, com `loja_id` no
+   banco, no JWT e nas consultas de auditoria.
+
+A trilha de auditoria também foi desacoplada: os serviços produtores publicam na
+fila `caixanamao-auditoria-eventos`, consumida por um worker do `servico-autenticacao`.
 
 ### Requisitos Não-Funcionais Determinantes
 
-| Requisito | Meta |
+| Requisito | Meta/estado atual |
 |---|---|
-| Consistência de estoque | Forte (sem venda dupla de item único) |
-| Disponibilidade | Alta — tolerância a falha parcial de um serviço |
-| Latência interna (serviço → serviço) | < 50 ms (gRPC) |
-| Latência da API externa | < 200 ms (p95) |
-| Escalabilidade | Horizontal por microsserviço independente |
+| Consistência de estoque | Forte para a reserva e para o ledger de movimentações |
+| Disponibilidade | Réplicas por serviço e continuidade durante a queda de uma réplica de aplicação |
+| Latência interna | gRPC para Pedidos → Estoque; SQS apenas para fluxos desacoplados |
+| Escalabilidade | Horizontal por serviço; réplicas compartilham PostgreSQL e Redis |
+| Tolerância a falhas | Retry/DLQ, Circuit Breaker, Redis Lock, SSE com histórico em Redis |
+| Operação econômica | Overlay de réplicas com `mem_limit` para caber na EC2 `t3.micro` |
 
 ---
 
 ## 2. Diagrama de Componentes
 
 ```mermaid
-graph TB
-    subgraph Clientes["Clientes (PWA + terminais)"]
-        PWA[PWA Offline-First
-HTML/CSS/JS + IndexedDB]
-        A[Operador BARRACA
-PDV online/offline]
-        ADM[Operador ADMIN / LOJA
-painel de gestão]
+flowchart LR
+    subgraph CLIENTES["Clientes"]
+        PWA["PWA Offline-First<br/>IndexedDB + Service Worker"]
+        BARRACA["BARRACA<br/>PDV online/offline"]
+        GESTAO["ADMIN / LOJA<br/>painel de gestão"]
     end
 
-    subgraph Borda["Borda de entrada"]
-        GW[AWS API Gateway HTTPS
-opcional: PWA/APIs em nuvem]
-        EDGE[edge-tls nginx
-:8080 redirect / :8443 TLS]
+    subgraph BORDA["Borda HTTPS"]
+        EDGE["edge-tls (nginx)<br/>:8443 TLS · :8080 redirect"]
+        GW["API Gateway HTTPS<br/>(opcional em nuvem)"]
     end
 
-    subgraph Auth["servico-autenticacao :8001"]
-        OAS[OAuth 2.0 + PKCE
-Google/GitHub]
-        AJWT[JWT HS256 + refresh tokens]
-        AAUD[Audit log append-only
-LOGIN/ADMIN/COTA]
+    subgraph APP["Microsserviços — 2 réplicas por serviço"]
+        AUTH["servico-autenticacao :8001<br/>OAuth/PKCE · JWT · RBAC<br/>worker de auditoria SQS"]
+        PED["servico-pedidos :8000<br/>REST · comandos SQS<br/>worker + SSE"]
+        EST["servico-estoque :50051 gRPC<br/>health :8002<br/>Escrow + Redis Lock"]
+        NOT["servico-notificacoes :8003<br/>consumidor SQS<br/>idempotência"]
     end
 
-    subgraph Pedidos["servico-pedidos :8000"]
-        PH[Pedidos REST
-Idempotency-Key]
-        PS[Sync offline / cotas
-Escrow por terminal]
-        PCB[Circuit Breaker
-cliente gRPC]
-        PAUD[Cliente de auditoria
-best-effort]
+    subgraph DADOS["Dados e mensageria"]
+        PG[("PostgreSQL 16<br/>primário")]
+        REP[("postgres-replica<br/>hot standby")]
+        REDIS[("Redis 7<br/>lock + idempotência<br/>+ histórico SSE")]
+        QCMD[["SQS caixanamao-comandos-pedidos<br/>+ DLQ"]]
+        QPED[["SQS caixanamao-pedidos-criados<br/>+ DLQ"]]
+        QEST[["SQS caixanamao-estoque-atualizado<br/>+ DLQ"]]
+        QAUD[["SQS caixanamao-auditoria-eventos<br/>+ DLQ"]]
+        LS[["LocalStack 3<br/>dev opcional"]]
     end
 
-    subgraph Estoque["servico-estoque :50051 / :8002"]
-        EH[CheckAndReserve / Release]
-        EC[Escrow: alocar / consumir / devolver]
-        EL[Redis Lock
-noeviction + lease]
+    subgraph DBS["Databases lógicos"]
+        PDB[("pedidos_db")]
+        EDB[("estoque_db")]
+        ADB[("autenticacao_db")]
     end
 
-    subgraph Notif["servico-notificacoes :8003"]
-        NC[Consumidor SQS
-idempotência atômica]
-        NCH[Canais de notificação
-sem bloquear o pedido]
-    end
-
-    subgraph Dados["Dados e mensageria"]
-        PG[(PostgreSQL 16
-primário)]
-        PGR[(PostgreSQL 16
-réplica hot standby)]
-        RD[(Redis 7
-lock store)]
-        SQS[[AWS SQS
-pedidos/estoque + DLQ]]
-        LS[LocalStack
-opcional em dev]
-    end
-
-    subgraph DB["Databases lógicos"]
-        PDB[(pedidos_db)]
-        EDB[(estoque_db)]
-        ADB[(autenticacao_db)]
-    end
-
-    PWA --> A
-    PWA --> ADM
-    A -->|HTTPS REST| GW
-    ADM -->|HTTPS REST| GW
-    A -->|HTTPS TLS| EDGE
-    ADM -->|HTTPS TLS| EDGE
-    GW --> OAS
-    GW --> PH
-    GW --> PS
-    EDGE --> PH
-    EDGE --> PS
-    EDGE --> OAS
-    PH --> EH
-    PS --> EC
-    PH --> PCB
-    PCB --> EH
-    EH --> EL
-    EC --> EL
-    EL --> RD
-    PH --> PDB
-    PS --> PDB
-    EH --> EDB
-    EC --> EDB
-    OAS --> ADB
-    AJWT --> ADB
-    AAUD --> ADB
+    PWA --> BARRACA
+    PWA --> GESTAO
+    BARRACA -->|HTTPS REST/SSE| EDGE
+    GESTAO -->|HTTPS REST| EDGE
+    EDGE -.->|alternativa em nuvem| GW
+    GW --> AUTH
+    GW --> PED
+    EDGE --> AUTH
+    EDGE --> PED
+    PED -->|gRPC dns:/// round_robin| EST
+    PED -->|publica comando| QCMD
+    QCMD -->|competing consumers| PED
+    PED -->|publica evento| QPED
+    EST -->|publica evento| QEST
+    PED -->|auditoria best-effort| QAUD
+    EST -->|auditoria best-effort| QAUD
+    QAUD -->|worker idempotente| AUTH
+    QPED --> NOT
+    QEST --> NOT
+    QPED -.->|dev| LS
+    QEST -.->|dev| LS
+    QCMD -.->|dev| LS
+    QAUD -.->|dev| LS
+    PED --> PDB
+    AUTH --> ADB
+    EST --> EDB
+    PED -.->|GET /pedidos| REP
+    AUTH -.->|GET /audit/acoes| REP
     PDB --> PG
     EDB --> PG
     ADB --> PG
-    PG -->|WAL streaming| PGR
-    PH -->|PedidoCriado| SQS
-    EH -->|EstoqueAtualizado| SQS
-    SQS --> NC
-    NC --> NCH
-    SQS -.->|dev/local| LS
+    PG -->|WAL streaming| REP
+    EST --> REDIS
+    PED --> REDIS
+    NOT --> REDIS
 ```
 
+### 2.1 Leitura do diagrama
+
+- **Borda:** em produção/homologação autocontida, o `edge-tls` serve o PWA e
+  faz proxy same-origin para `/auth/*`, `/pedidos/*`, `/eventos` e `/audit/*`.
+  O container `frontend-pwa` fica no profile `standalone-pwa` nessa topologia,
+  evitando um nginx redundante na `t3.micro`. O API Gateway é uma alternativa
+  de nuvem, não um segundo caminho simultâneo.
+- **Aplicação:** cada serviço tem duas réplicas no overlay de réplicas; a borda
+  resolve os nomes pelo DNS do Compose (nginx `resolver 127.0.0.11`) e o
+  `servico-pedidos` usa `dns:///servico-estoque:50051` com `round_robin`.
+- **Dados:** todas as escritas vão ao primário. `GET /pedidos` e `GET
+  /audit/acoes` podem ler a réplica quando `DATABASE_READ_URL` está definida;
+  login, refresh, reservas e mutações permanecem no primário.
+- **Mensageria:** as quatro filas são Standard com DLQ. A fila de comandos é o
+  caminho assíncrono de criação; as filas de pedidos/estoque alimentam
+  notificações; a fila de auditoria alimenta o worker de autenticação.
 
 ---
 
@@ -145,411 +140,371 @@ opcional em dev]
 
 | Atributo | Detalhe |
 |---|---|
-| **Linguagem** | Python 3.12 |
-| **Framework** | FastAPI |
-| **Porta** | 8001 (HTTP) |
+| **Linguagem/framework** | Python 3.12 + FastAPI |
+| **Porta** | 8001 (HTTP; somente loopback na borda TLS; 2 réplicas no overlay) |
 | **Banco** | `autenticacao_db` (PostgreSQL) |
-| **Responsabilidade** | Autenticação local/OAuth, emissão de JWT/refresh, vínculo de operadores e trilha de auditoria append-only |
+| **Responsabilidade** | Login local/OAuth, JWT/refresh, RBAC de três níveis, lojas/barracas e auditoria append-only; consumidor da fila de auditoria |
 
 **Endpoints principais:**
 
-```
-POST /auth/login                  → autentica login local e devolve JWT + refresh
-POST /auth/refresh                → renova o access token (refresh opaco, rotação)
-GET  /auth/oauth/{provider}/login → inicia OAuth 2.0 Authorization Code + PKCE
-POST /auth/oauth/{provider}/callback → consome state, valida PKCE e cria sessão
-GET  /auth/me                     → perfil do operador autenticado
-GET  /auth/admin/barracas         → lista barracas do tenant para ADMIN
-POST /admin/.../cotas/.../revogar → revogação de cotas (ADMIN, auditada)
-GET  /audit/acoes                 → consulta RBAC da trilha append-only
-POST /audit/events                → ingestão interna HMAC/bearer (não pública)
+```text
+POST /auth/login                    → login local; JWT + refresh
+POST /auth/refresh                  → renovação do access token
+GET  /auth/me                       → perfil do operador
+GET  /auth/oauth/{provider}/login   → início do Authorization Code + PKCE
+POST /auth/oauth/{provider}/callback→ callback PKCE; cria sessão
+GET  /auth/admin/lojas              → lista lojas (ADMIN)
+POST /auth/admin/lojas              → cria loja (ADMIN)
+PATCH /auth/admin/lojas/{id}        → renomeia/ativa/desativa loja (ADMIN)
+GET  /auth/admin/barracas           → lista barracas (ADMIN)
+POST /auth/admin/barracas           → cria barraca, opcionalmente com loja_id
+GET  /auth/loja/barracas            → lista barracas da própria loja (LOJA)
+POST /auth/loja/barracas            → cria barraca na própria loja (LOJA)
+GET  /audit/acoes                   → trilha com escopo por role/loja
+POST /audit/events                  → ingestão interna autenticada
+GET  /health                        → status + instance_id + auditoria_sqs
 ```
 
 **Modelo de dados (`autenticacao_db`):**
 
-```
+```text
+lojas (id UUID PK, nome, slug UNIQUE, ativa, criado_em)
+barracas (id UUID PK, loja_id UUID NOT NULL FK, nome, login, senha_hash, ativa)
 usuarios (id UUID PK, nome, login UNIQUE, email, senha_hash,
-          role ADMIN|BARRACA, barraca_id UUID NULL, ativo, criado_em)
-refresh_tokens (id UUID PK, usuario_id FK, token_hash UNIQUE,
-                expira_em, revogado)
+          role ADMIN|LOJA|BARRACA, barraca_id UUID NULL, loja_id UUID NULL,
+          ativo, criado_em)
+refresh_tokens (id UUID PK, usuario_id FK, token_hash UNIQUE, expira_em, revogado)
 oauth_states (state UNIQUE, code_challenge, redirect_uri, expira_em)
-audit_logs (id UUID PK, criado_em, ator, role, barraca_id, terminal_id,
+audit_logs (id UUID PK, criado_em, ator, role, barraca_id, loja_id, terminal_id,
             acao, recurso_tipo, recurso_id, sucesso, detalhes JSONB,
             correlation_id, request_id)  -- append-only por trigger
 ```
 
-> OAuth: o `client_secret` nunca chega ao browser; o `state` é consumido uma
-> única vez com `SELECT ... FOR UPDATE` e o `code_verifier` é validado no
-> servidor. A trilha de auditoria é imutável por listeners ORM e trigger SQL;
-> `GET /audit/acoes` aplica o escopo de `barraca_id`/`role` no servidor.
-
----
+A migration `0003_hierarquia_lojas.py` cria `lojas`, adiciona `loja_id` em
+barracas/usuarios/auditoria e mantém a loja padrão
+`cccccccc-3333-3333-3333-333333333333` para os dados da v1. O `loja_id` do
+operador LOJA é lido do banco em cada request; nunca vem de query/body.
 
 ### 3.2 servico-pedidos
 
 | Atributo | Detalhe |
 |---|---|
-| **Linguagem** | Python 3.12 |
-| **Framework** | FastAPI |
-| **Porta** | 8000 (HTTP) — ponto de entrada externo |
+| **Linguagem/framework** | Python 3.12 + FastAPI |
+| **Porta** | 8000 (HTTP; 2 réplicas no overlay; borda faz o proxy) |
 | **Banco** | `pedidos_db` (PostgreSQL) |
-| **Responsabilidade** | Criação, consulta e atualização de pedidos; coordena reserva de estoque via gRPC |
+| **Integrações** | gRPC Estoque; SQS de comandos/eventos/auditoria; Redis para SSE |
+| **Responsabilidade** | Pedidos REST, sincronização offline, cotas Escrow, comando assíncrono, SSE e publicação de eventos |
 
 **Endpoints principais:**
 
 ```text
-POST   /pedidos                     → cria pedido (reserva gRPC; aceita Idempotency-Key)
-GET    /pedidos/{id}                → consulta pedido por ID
-GET    /pedidos?limit=&offset=      → lista os pedidos do vendedor/tenant
-PATCH  /pedidos/{id}/cancelar       → cancela pedido (libera estoque)
-POST   /pedidos/sincronizar-offline → sincroniza lote offline (cotas Escrow)
-GET    /produtos                    → catálogo filtrado pelo tenant do JWT
-POST   /estoque/cotas/alocar        → aloca cota local no terminal
-GET    /estoque/cotas/{terminal_id} → consulta cotas do terminal
-POST   /estoque/cotas/devolver      → devolve cota por item ou total
+POST   /pedidos                     → criação síncrona (reserva gRPC)
+POST   /pedidos/async               → 202 Accepted; publica comando SQS
+GET    /pedidos/{id}                → consulta pedido
+GET    /pedidos/{id}/eventos        → SSE de status (Redis + polling fallback)
+GET    /pedidos?limit=&offset=      → lista pedidos; usa a réplica se configurada
+PATCH  /pedidos/{id}/cancelar       → cancela e libera reserva
+POST   /pedidos/sincronizar-offline → lote offline idempotente (Escrow)
+GET    /produtos                    → catálogo do tenant
+POST   /estoque/cotas/alocar        → aloca cota local
+GET    /estoque/cotas/{terminal_id} → consulta cotas
+POST   /estoque/cotas/devolver      → devolução parcial/total
 GET    /admin/barracas/{id}/cotas   → cotas presas (ADMIN)
-POST   /admin/.../cotas/.../revogar → revoga item/terminal (ADMIN)
+POST   /admin/.../cotas/.../revogar → revogação administrativa
 ```
 
-> **Autoria do filtro:** a listagem é sempre filtrada pelo `vendedor_id` extraído do JWT
-> (nunca por um parâmetro de query) — um vendedor não enxerga pedidos de outro. O
-> `vendedor_id` do token é também a chave de idempotência usada nas chamadas gRPC ao
-> `servico-estoque`. Paginação: `limit` (1..100, padrão 20) e `offset` (padrão 0).
+**Fluxo síncrono:** valida JWT localmente, confirma autorização do tenant,
+chama `CheckAndReserve` via gRPC, persiste o pedido e publica `PedidoCriado`.
+**Fluxo assíncrono:** valida o JWT/catálogo, deriva um `pedido_id` idempotente,
+publica `CriarPedido` na fila de comandos e responde `202` com `status_url` e
+`eventos_url`; o worker consome a fila, reserva no estoque, atualiza o status e
+publica o evento para notificações/auditoria. O SSE consulta o histórico
+compartilhado em Redis, então uma conexão pode chegar a outra réplica.
 
-**Fluxo de criação de pedido (happy path):**
-
-```
-1. Recebe requisição REST com JWT do terminal
-2. Valida JWT **localmente** (HS256 com segredo compartilhado via variável de ambiente) — sem chamada de rede ao servico-autenticacao no caminho crítico
-3. Chama servico-estoque via gRPC: CheckAndReserve(item_id, quantidade)
-4. Se reserva OK → persiste pedido com status CONFIRMADO em pedidos_db
-5. Publica evento PedidoCriado na fila SQS
-6. Retorna 201 com o pedido criado
-```
-
-**Modelo de dados (`pedidos_db`):**
-
-```
-pedidos (id UUID PK, vendedor_id UUID, barraca_id UUID NOT NULL,
-         terminal_id UUID NULL, status TEXT, total NUMERIC,
-         criado_em TIMESTAMPTZ, atualizado_em TIMESTAMPTZ)
-itens_pedido (id UUID PK, pedido_id UUID FK, item_id UUID,
-              quantidade INT, preco_unitario NUMERIC)
-```
-
-> `terminal_id` distingue vendas offline; o `total` e os preços são
-> recalculados com o catálogo autoritativo. Não há outbox: a publicação SQS é
-> best-effort após o commit (ADR-005) e o replay de `Idempotency-Key` não
-> duplica a reserva.
-
----
+O preço e o total são recalculados com o catálogo autoritativo; o `Idempotency-Key`
+não pode criar duas reservas para o mesmo pedido.
 
 ### 3.3 servico-estoque
 
 | Atributo | Detalhe |
 |---|---|
-| **Linguagem** | Python 3.12 |
-| **Framework** | gRPC (grpcio) + FastAPI para health check |
-| **Porta** | 50051 (gRPC) / 8002 (HTTP health) |
+| **Linguagem/framework** | Python 3.12 + grpcio; FastAPI somente para health |
+| **Porta** | 50051 (gRPC) e 8002 (health; loopback na borda) |
 | **Banco** | `estoque_db` (PostgreSQL) |
-| **Lock** | Redis 7 (`SET NX EX` — lock atômico com TTL) |
-| **Responsabilidade** | Gerenciar inventário com garantia de exclusão mútua na reserva |
+| **Lock** | Redis 7 (`SET NX EX` + lease + compare-and-delete) |
+| **Responsabilidade** | Reserva, liberação, catálogo/estoque, Escrow por terminal e reestoque |
 
-**Procedimentos gRPC (contrato em `shared-protos/estoque.proto`):**
+**Procedimentos gRPC (`shared-protos/estoque.proto`):**
 
-```protobuf
-service EstoqueService {
-  rpc CheckAndReserve (ReservaRequest)  returns (ReservaResponse);
-  rpc ReleaseReserva  (ReleaseRequest)  returns (ReleaseResponse);
-  rpc ConsultarItem   (ItemRequest)     returns (ItemResponse);
-  // Escrow offline-first (ADR-009): cota por terminal
-  rpc AlocarCotaTerminal (AlocarCotaRequest) returns (AlocarCotaResponse);
-  rpc ConfirmarConsumoCota (ConfirmarConsumoCotaRequest) returns (ConfirmarConsumoCotaResponse);
-  rpc DevolverOuRevogarCota (DevolverCotaRequest) returns (DevolverCotaResponse);
-  rpc ListarCotasBarraca (ListarCotasRequest) returns (ListarCotasResponse);
-}
+```text
+CheckAndReserve
+ReleaseReserva
+ConsultarItem
+AlocarCotaTerminal
+ConfirmarConsumoCota
+DevolverOuRevogarCota
+ListarCotasBarraca
+Reestocar
 ```
 
-> O lock usa `lock:estoque:{barraca_id}:{item_id}` (ADR-004) e a cota é
-> conciliada por `(barraca_id, item_id, terminal_id)`; a soma das cotas e o
-> saldo disponível são a visão física do estoque.
+O lock é `lock:estoque:{barraca_id}:{item_id}`; a reserva usa UPDATE condicional
+com `quantidade_disponivel >= :quantidade`, ledger `movimentacoes` idempotente e
+reconferência de posse antes do `COMMIT`. O `Reestocar` é chamado por gRPC pelo
+`servico-pedidos`; a rota HTTP de diagnóstico não é o caminho de negócio.
 
-**Fluxo de reserva com exclusão mútua:**
+**Modelo de dados (`estoque_db`):**
 
-```
-1. Recebe CheckAndReserve(item_id, quantidade, pedido_id, request_uuid)
-   — pedido_id gerado pelo servico-pedidos antes da chamada gRPC (ver contrato em shared-protos/estoque.proto)
-2. Tenta adquirir Redis Lock (atômico): SET lock:estoque:{item_id} {request_uuid} NX EX 5
-3. Se lock não adquirido → retorna ESTOQUE_BLOQUEADO (cliente faz retry)
-4. Dentro do lock — com o lease renovado a cada TTL/3 (`PEXPIRE` via Lua, só pelo dono):
-   a. UPDATE condicional em estoque_db (sem SELECT FOR UPDATE):
-      UPDATE itens
-         SET quantidade_disponivel = quantidade_disponivel - :quantidade,
-             quantidade_reservada  = quantidade_reservada  + :quantidade
-       WHERE id = :item_id AND quantidade_disponivel >= :quantidade
-      RETURNING *;
-      se nenhuma linha for afetada (saldo insuficiente ou item inexistente),
-      faz rollback e retorna ESTOQUE_INSUFICIENTE / ITEM_NAO_ENCONTRADO
-   b. Insere a linha em movimentacoes (tipo='RESERVA', pedido_id, quantidade)
-      e faz flush: UPDATE + INSERT seguem pendentes, ainda sem COMMIT
-   c. Reconfere a posse do lock antes do COMMIT; se o lease foi perdido,
-      descarta a transação (rollback) e retorna ESTOQUE_BLOQUEADO
-   d. COMMIT da transação
-5. Libera lock via Lua (atômico — verifica ownership antes de DEL):
-   if redis.call('GET', KEYS[1]) == ARGV[1] then
-     return redis.call('DEL', KEYS[1])
-   end
-6. Retorna resultado
-```
-
-> Modelo de consistência e detalhamento do algoritmo — renovação de lease, reconferência de
-> posse antes do `COMMIT`, cenários de falha e limitações conhecidas:
-> [`docs/consistencia-exclusao-mutua.md`](consistencia-exclusao-mutua.md).
-
-**Modelo de dados (`estoque_db` — migrations Alembic `0001` + `0002`):**
-
-```
-itens (id UUID PK, barraca_id UUID NOT NULL, nome TEXT, descricao TEXT, preco NUMERIC,
+```text
+itens (id UUID PK, barraca_id UUID NOT NULL, nome, descricao, preco,
        quantidade_disponivel INT CHECK >= 0, quantidade_reservada INT CHECK >= 0,
        atualizado_em TIMESTAMPTZ)
-       índice idx_itens_barraca_id (barraca_id, id)
-
-movimentacoes (id UUID PK, barraca_id UUID NOT NULL, item_id UUID FK -> itens(id),
-               tipo TEXT, quantidade INT, pedido_id UUID, criado_em TIMESTAMPTZ)
-               UNIQUE (pedido_id, item_id, tipo)   -- idempotência do ledger
-               índice ix_movimentacoes_barraca_id (barraca_id)
-
-cotas_terminais (id UUID PK, barraca_id UUID NOT NULL,
-                 item_id UUID FK -> itens(id), terminal_id UUID NOT NULL,
-                 quantidade_alocada INT NOT NULL CHECK >= 0,
-                 expira_em TIMESTAMPTZ NOT NULL,
-                 atualizado_em TIMESTAMPTZ NOT NULL DEFAULT NOW())
-                 UNIQUE (barraca_id, item_id, terminal_id)  -- UPSERT de cota
-                 índice ix_cotas_terminais_barraca_terminal (barraca_id, terminal_id)
-                 índice ix_cotas_terminais_expira_em (expira_em)
+movimentacoes (id UUID PK, barraca_id UUID NOT NULL, item_id UUID FK,
+               tipo, quantidade INT, pedido_id UUID, criado_em TIMESTAMPTZ,
+               UNIQUE (pedido_id, item_id, tipo))
+cotas_terminais (id UUID PK, barraca_id UUID NOT NULL, item_id UUID FK,
+                 terminal_id UUID NOT NULL, quantidade_alocada INT CHECK >= 0,
+                 expira_em TIMESTAMPTZ, atualizado_em TIMESTAMPTZ,
+                 UNIQUE (barraca_id, item_id, terminal_id))
 ```
-
-> Multi-tenancy (ADR-008 / issue #50): `barraca_id` é obrigatório em `itens` e
-> `movimentacoes`; toda query do repositório filtra pelo tenant. `cotas_terminais`
-> implementa o escrow local por terminal do ADR-009 (issue #51 consome a tabela).
-> As migrations rodam no startup do container (`RUN_MIGRATIONS=true`) e são
-> replicadas via WAL streaming para a `postgres-replica` (ADR-007).
 
 ### 3.4 servico-notificacoes
 
 | Atributo | Detalhe |
 |---|---|
-| **Linguagem** | Python 3.12 |
-| **Framework** | FastAPI + consumidor SQS |
-| **Porta** | 8003 (HTTP de diagnóstico) |
-| **Consumo** | `caixanamao-pedidos-criados`, `caixanamao-estoque-atualizado` e DLQ |
-| **Responsabilidade** | Consumir eventos pós-commit e entregar canais de notificação sem bloquear a venda |
+| **Linguagem/framework** | Python 3.12 + FastAPI + consumidor SQS |
+| **Porta** | 8003 (diagnóstico; loopback na borda) |
+| **Consumo** | `caixanamao-pedidos-criados`, `caixanamao-estoque-atualizado` e DLQs |
+| **Responsabilidade** | Consumir eventos pós-commit e entregar canais sem bloquear a venda |
 
-O consumidor reivindica a idempotência **antes** do efeito externo, trata
-eventos inválidos como poison pills (DLQ) e usa Redis/armazenamento local como
-fallback de claim. A indisponibilidade do consumidor não impede a venda; a
-fila e a DLQ preservam a recuperação assíncrona.
+A idempotência é reivindicada antes do efeito externo; mensagens inválidas vão
+para a DLQ após o limite de recebimentos. O consumidor não participa do commit
+da venda: uma indisponibilidade de SQS/notificações não desfaz um pedido.
+
+A auditoria é um consumidor separado, no `servico-autenticacao`: o worker da
+fila `caixanamao-auditoria-eventos` grava `audit_logs` de forma idempotente por
+`event_id` e expõe o estado em `/health` (`auditoria_sqs`).
 
 ---
 
 ## 4. Comunicação entre Serviços
 
-### 4.1 REST (externa — clientes → sistema)
+### 4.1 REST (externa)
 
-- Protocolo: HTTP/1.1 + JSON
-- Autenticação: Bearer JWT no header `Authorization`
-- Rotas de autenticação (registro, login, refresh) são acessadas diretamente em `servico-autenticacao` (porta 8001)
-- Rotas de negócio (pedidos) são acessadas em `servico-pedidos` (porta 8000)
-- O `servico-pedidos` **valida o JWT localmente** (HS256 com segredo compartilhado via variável de ambiente) — sem chamada de rede ao `servico-autenticacao` no caminho crítico
+- HTTP/1.1 + JSON; JWT Bearer no `Authorization`; `X-Correlation-ID`,
+  `X-Request-ID` e `X-Instance-ID` são propagados.
+- O PWA usa a mesma origem HTTPS da borda; não acessa portas internas dos
+  backends em produção.
+- Rotas de autenticação e pedidos são proxies da borda; o API Gateway HTTPS é
+  uma alternativa de nuvem.
 
-> **Borda:** a Sprint 4 entregou o AWS API Gateway HTTPS (#15) e a borda
-> nginx TLS (#18). Em nuvem, o PWA pode usar GitHub Pages/S3+CloudFront e as
-> APIs o API Gateway; na topologia autocontida, `edge-tls` serve PWA e APIs na
-> mesma origem `https://<host>:8443`. Em ambos os casos, o navegador nunca
-> acessa os backends HTTP diretamente em produção.
+### 4.2 gRPC (interna)
 
-### 4.2 gRPC (interna — serviço → serviço)
+- HTTP/2 + Protobuf; contrato em `shared-protos/estoque.proto`.
+- O cliente do `servico-pedidos` usa
+  `dns:///servico-estoque:50051` + `grpc.lb_policy_name=round_robin`, permitindo
+  distribuir chamadas entre as réplicas.
+- O canal interno é `insecure_channel` dentro da rede do Compose; TLS interno
+  não faz parte desta entrega (ver limitações).
 
-- Protocolo: HTTP/2 + Protocol Buffers (binário)
-- Adotado para a chamada crítica `Pedidos → Estoque` por latência e tipagem forte
-- Contratos centralizados em `/shared-protos/*.proto`
-- Geração de stubs: `python -m grpc_tools.protoc` no pipeline de build de cada serviço
+### 4.3 Mensageria SQS
 
-### 4.3 Mensageria Assíncrona — AWS SQS
+| Fila | Produtor | Consumidor | Uso |
+|---|---|---|---|
+| `caixanamao-comandos-pedidos` | `servico-pedidos` (`POST /pedidos/async`) | worker do `servico-pedidos` | criação assíncrona com *competing consumers* |
+| `caixanamao-pedidos-criados` | `servico-pedidos` | `servico-notificacoes` | evento de pedido criado |
+| `caixanamao-estoque-atualizado` | `servico-estoque` | `servico-notificacoes` | evento de estoque alterado |
+| `caixanamao-auditoria-eventos` | `servico-pedidos` e `servico-estoque` | worker do `servico-autenticacao` | gravação assíncrona de auditoria |
 
-- Usada para eventos não-críticos que não precisam de resposta síncrona
-- Filas previstas:
+Todas são Standard, com retenção de 4 dias, `maxReceiveCount=3` e DLQ. O
+contrato é *at-least-once*: os consumidores precisam de idempotência. Em
+desenvolvimento, o LocalStack (`--profile localstack`) cria as filas; em
+homologação/produção usa-se AWS SQS real.
 
-| Fila | Produtor | Consumidor futuro |
-|---|---|---|
-| `caixanamao-pedidos-criados` | servico-pedidos | Notificações, Analytics |
-| `caixanamao-estoque-atualizado` | servico-estoque | Relatórios, Alertas de reposição |
+### 4.4 SSE e rastreabilidade
 
-### 4.4 Rastreabilidade Distribuída e Padrão UUID (ADR-006)
-
-Para viabilizar a rastreabilidade transversal entre serviços e simplificar a correlação
-em logs distribuídos, o sistema adota um padrão de identificação baseado em UUID (RFC 4122 v4):
-
-1. **Par de Identificadores:**
-   - `correlation_id`: identifica o ciclo de vida completo da transação distribuída
-     (compartilhado entre cliente, `servico-pedidos`, `servico-estoque` e filas SQS);
-   - `request_id`: identifica a requisição ou salto específico no nó em execução.
-
-2. **Propagação Multi-Protocolo:**
-   - **HTTP/REST**: cabeçalhos `X-Correlation-ID` e `X-Request-ID` recebidos, validados e
-     devolvidos nas respostas (com exposição no CORS via `expose_headers`);
-   - **gRPC**: propagação automática como metadados HTTP/2 (`x-correlation-id` e `x-request-id`)
-     no cliente (`EstoqueClient`) e captura no servidor via `CorrelationServerInterceptor`;
-   - **AWS SQS**: injeção de `correlation_id` e `request_id` tanto no envelope JSON quanto nos
-     `MessageAttributes` das mensagens para roteamento/auditoria rápida.
-
-3. **Formato Unificado de Logs:**
-   Todas as mensagens emitidas nos microsserviços passam por `CorrelationLogFilter`, sendo
-   enriquecidas com os identificadores do contexto assíncrono:
-   ```text
-   %(levelname)s | %(name)s | [corr=%(correlation_id)s req=%(request_id)s] | %(message)s
-   ```
+O SSE de `GET /pedidos/{id}/eventos` lê o histórico publicado em Redis e faz
+fallback para polling; o status final `CONFIRMADO`/`FALHOU` é compartilhado
+entre réplicas. A cadeia de correlação continua em HTTP, gRPC e SQS
+(`correlation_id`/`request_id`, ADR-006).
 
 ---
 
-## 5. Modelo de Dados e Persistência
+## 5. Dados e Persistência
 
-### 5.1 PostgreSQL — Cluster Único com Primário e Réplica Hot Standby
+### 5.1 PostgreSQL — primário e réplica
 
-Um cluster PostgreSQL 16 com **primário e réplica física (hot standby)** hospeda os três
-databases lógicos independentes. Cada microsserviço conecta-se **somente ao seu próprio
-database** no primário, via string de conexão dedicada e usuário com permissões restritas
-(GRANT mínimo).
+O cluster PostgreSQL 16 mantém três databases lógicos (`pedidos_db`,
+`estoque_db`, `autenticacao_db`) com credenciais separadas. O primário recebe
+todas as escritas; o `postgres-replica` é um hot standby alimentado por WAL
+streaming assíncrono.
 
-```
-postgresql://
-  pedidos_user:***@postgres:5432/pedidos_db       → servico-pedidos
-  estoque_user:***@postgres:5432/estoque_db       → servico-estoque
-  auth_user:***@postgres:5432/autenticacao_db     → servico-autenticacao
+**Roteamento de leitura (Sprint 6):**
 
-  postgres-replica:5432                           → cópia física (somente leitura)
-```
+- `servico-pedidos`: `GET /pedidos` usa `get_read_db` quando
+  `DATABASE_READ_URL` está definida;
+- `servico-autenticacao`: `GET /audit/acoes` usa `get_read_session`;
+- login, refresh, criação/reserva, cancelamento e qualquer mutação usam o
+  primário;
+- URL vazia mantém o comportamento antigo (primário). Se a réplica estiver
+  configurada e cair, a leitura falha; **não há fallback automático** para o
+  primário nesta entrega.
 
-Essa abordagem:
-- Mantém **isolamento lógico** exigido pelo padrão de microsserviços
-- Poupa a configuração de 3 servidores distintos (Sprint 1)
-- Entrega a **replicação física** planejada para a Sprint 3: streaming assíncrono com slot
-  físico, `hot_standby_feedback` e promoção manual (ADR-007)
-- Mantém **todas as escritas no primário**, preservando a consistência forte do estoque;
-  a réplica é read-only e serve leitura/diagnóstico, sem roteamento de leitura pelos
-  serviços nesta Sprint
+A réplica é assíncrona: leituras podem estar defasadas. Por isso ela é usada
+apenas em listagens/auditoria tolerantes a lag; a consistência da reserva não
+depende dela.
 
-> Detalhes de configuração, validação e runbook de promoção/re-clone:
-> [`docs/replicacao-postgres.md`](replicacao-postgres.md).
+### 5.2 Redis 7
 
-### 5.2 Redis 7 — Distributed Lock
+Redis não é banco de negócio. Ele sustenta:
 
-Usado exclusivamente como mecanismo de exclusão mútua transiente.
-**Não é banco de dados persistente** — dados de negócio não são armazenados no Redis.
+- locks distribuídos do estoque (`noeviction`, lease e liberação atômica);
+- claims de idempotência do consumidor de notificações;
+- histórico compartilhado do SSE/eventos de pedido entre réplicas.
 
 ---
 
-## 6. Estratégia de Autenticação
+## 6. Autenticação, RBAC e Hierarquia
 
-```
-Terminal                servico-pedidos           servico-autenticacao
-   |                          |                           |
-   |-- POST /auth/login ------------------------------>  |
-   |<------ { access_token, refresh_token } -----------  |
-   |                          |                           |
-   |-- POST /pedidos (JWT) -> |                           |
-   |                          | valida JWT localmente     |
-   |                          | (HS256, sem chamada HTTP) |
-   |                          |                           |
-   |                    (processa pedido)                 |
-```
+**Papéis:**
 
-- Tokens JWT com expiração curta (15 min para access, 7 dias para refresh)
-- Algoritmo: **HS256** com segredo compartilhado via variável de ambiente `JWT_SECRET`
-- Validação **local** no `servico-pedidos` — sem chamada de rede ao `servico-autenticacao` no caminho crítico (decisão de latência — ver ADR-001)
-- OAuth 2.0 Authorization Code + PKCE (`S256`) para Google/GitHub; o backend troca o `code` e nunca expõe `client_secret`
-- `state` persistido no PostgreSQL, expiração de 10 min e consumo one-time; `refresh_token` opaco com hash persistido
-- `ADMIN` vê a trilha global; `BARRACA` vê apenas o próprio `barraca_id` (RBAC no servidor)
-- Stateless no caminho crítico: nenhum estado de sessão no `servico-pedidos`
+| Papel | Escopo |
+|---|---|
+| `ADMIN` | global: lojas, barracas, auditoria global e suporte |
+| `LOJA` | somente o próprio `loja_id`: barracas, operadores e auditoria da loja |
+| `BARRACA` | somente o próprio `barraca_id`: PDV, cotas e auditoria da barraca |
 
-> **Nota de infraestrutura:** o API Gateway HTTP API **HTTPS** foi entregue na Sprint 4 (#15 — ver `docs/api-gateway-aws.md`) e expõe `/auth` e as rotas de pedidos em `https://<api-id>.execute-api.us-east-1.amazonaws.com`. Alternativamente, a **borda Nginx TLS** (§7.3) serve o PWA e as APIs na mesma origem `https://<host>:8443`, sem depender do API Gateway.
+O JWT HS256 carrega `sub`, `role`, `barraca_id`, `loja_id` (quando aplicável) e
+`jti`. O token é validado localmente nos serviços, mas o estado de
+usuário/barraca/loja é reconsultado no banco a cada request — desativar uma
+loja ou barraca passa a valer imediatamente. O backend revoga refresh tokens de
+LOJA e de todas as BARRACAs da loja em um `UPDATE` em lote quando a loja é
+desativada; os tokens antigos não voltam a valer após uma reativação.
+
+OAuth 2.0 Authorization Code + PKCE (`S256`) é suportado para Google/GitHub; o
+`state` é persistido e consumido uma única vez, e o `client_secret` permanece no
+servidor. A trilha `audit_logs` é append-only por listeners e trigger; a consulta
+aplica o escopo do tenant no servidor.
 
 ---
 
 ## 7. Infraestrutura e Orquestração
 
-### 7.1 Docker
+### 7.1 Imagens e topologias
 
-Cada microsserviço possui seu próprio `Dockerfile` (imagem Python slim).
-Nenhuma dependência de runtime é compartilhada entre containers.
+Cada serviço tem seu próprio Dockerfile. Os arquivos Compose são combinados:
 
-### 7.2 docker-compose (ambiente local / desenvolvimento)
+| Arquivo | Papel |
+|---|---|
+| `docker-compose.yml` | stack base: Postgres/réplica, Redis, quatro serviços, PWA |
+| `docker-compose.replicas.yml` | 2 réplicas por serviço, jobs de migration, sem portas públicas, tuning `t3.micro` |
+| `docker-compose.tls.yml` | `edge-tls` :8080/:8443, PWA same-origin, backends em loopback |
+| `docker-compose.homolog.yml` | portas de diagnóstico em loopback e SQS/auditoria de homologação |
+| `docker-compose.demo.yml` | tokens/reestoque de demonstração; somente apresentação |
+| `docker-compose.homolog.yml` + `tls` + `replicas` | topologia de homologação com borda e réplicas |
 
-```yaml
-# Serviços de infraestrutura:
-postgres:16          → porta 5432 (primário)
-postgres-replica     → porta 5433 (hot standby; imagem postgres:16)
-replicacao-init      → one-shot: cria papel replicator + slot físico
-redis:7              → porta 6379
+No overlay de réplicas, os serviços não publicam portas no host; o acesso
+externo é exclusivamente pela borda. Os jobs `pedidos-migrate`,
+`estoque-migrate` e `auth-migrate` rodam uma vez antes das réplicas, com
+`RUN_MIGRATIONS=false` e `RUN_SEED_AUTH=false` nos serviços.
 
-# Microsserviços:
-servico-autenticacao   → porta 8001 (HTTP; API Gateway em nuvem)
-servico-pedidos        → porta 8000 (HTTP; loopback na borda TLS)
-servico-estoque        → portas 8002 (HTTP) e 50051 (gRPC)
-servico-notificacoes   → porta 8003 (diagnóstico; consumidor SQS)
-frontend-pwa           → porta 8080 (HTTP local) / 8081 (loopback homolog)
-edge-tls               → portas 8080 (redirect) e 8443 (TLS)
-localstack             → porta 4566 (opcional; SQS em dev)
-```
+### 7.2 Portas e superfícies
 
-Variáveis sensíveis (senhas, segredos JWT) são injetadas via arquivo `.env`
-**não versionado** (listado no `.gitignore`).
+| Componente | Porta publicada | Observação |
+|---|---|---|
+| `edge-tls` | 8080/8443 | redirect HTTPS + TLS; PWA e APIs |
+| `frontend-pwa` | 8080 (base) / 8081 (homolog) | profile `standalone-pwa`; não sobe junto do edge |
+| `servico-pedidos` | 8000 (loopback na borda) | 2 réplicas no overlay |
+| `servico-autenticacao` | 8001 (loopback na borda) | 2 réplicas no overlay |
+| `servico-estoque` | 50051 gRPC / 8002 health (loopback) | 2 réplicas |
+| `servico-notificacoes` | 8003 (loopback) | 2 réplicas |
+| `postgres` | 5432 (loopback no homolog) | primário |
+| `postgres-replica` | 5433 (loopback) | hot standby |
+| `redis` | 6379 (loopback no homolog) | lock/idempotência/SSE |
+| `localstack` | 4566 (profile `localstack`) | SQS local |
 
-### 7.3 Borda HTTPS e Contexto Seguro do PWA (Sprint 4 — Issue #18)
+### 7.3 Tuning para a `t3.micro`
 
-| Camada | Terminação TLS | Como |
-| :--- | :--- | :--- |
-| APIs em nuvem | AWS API Gateway (HTTP API) | TLS gerenciado `*.execute-api.us-east-1.amazonaws.com`; CORS e throttling no stage (`docs/api-gateway-aws.md`) |
-| PWA + APIs autocontidas | Nginx Alpine (`docker-compose.tls.yml`) | TLS 1.2/1.3 na porta 8443, redirect 301 na 8080, HSTS/nosniff/DENY; backends recolhidos para `127.0.0.1` |
+O overlay de réplicas aplica `mem_limit: 160m` e `memswap_limit: 320m` aos
+serviços, Uvicorn com `--workers 1`, pools de banco reduzidos, PostgreSQL com
+`shared_buffers=48MB` e réplica com o mesmo perfil. O LocalStack fica em profile
+para não consumir RAM na EC2. A memória real deve ser medida no runbook; os
+valores são um orçamento, não uma garantia de folga em todos os cenários.
 
-Requisitos atendidos:
+### 7.4 Borda HTTPS
 
-- **Contexto Seguro:** o PWA é servido por HTTPS — `window.isSecureContext === true` e o Service Worker registra fora de `localhost` (ADR-009);
-- **Sem Mixed Content:** página e API compartilham a origem `https://<host>:8443`; o cliente (`frontend-pwa/js/db.js`) usa a própria origem quando a página é HTTPS;
-- **Criptografia em trânsito:** TLS ≥ 1.2 (1.3 quando o cliente oferece) para login/JWT, cotas e lote de sincronização offline;
-- **Certificados:** autoassinado/`mkcert` em homologação (`scripts/gerar_certificado_tls.sh`, pasta gitignored) e TLS gerenciado em nuvem; o IP efêmero do AWS Academy inviabiliza Let's Encrypt direto na instância.
-
-Procedimento operacional e evidências: [`docs/deploy-aws.md`](./deploy-aws.md) §7.
-
----
-
-## 8. Riscos e Mitigações
-
-| Risco | Probabilidade | Impacto | Mitigação |
-|---|---|---|---|
-| Lock Redis expirar antes da transação terminar | Baixa | Alto | TTL conservador (5s); monitorar latência do PostgreSQL |
-| Partição de rede entre Pedidos e Estoque | Média | Alto | Circuit Breaker (Sprint 4) + retry com backoff exponencial |
-| Gargalo no primário PostgreSQL | Baixa | Médio | Réplica hot standby para leitura/continuidade (ADR-007); escritas seguem no primário |
-| Perda do primário PostgreSQL | Baixa | Alto | Promoção manual da réplica documentada em `docs/replicacao-postgres.md` §7.1; sem failover automático |
-| Réplica defasada / RPO > 0 | Média | Médio | Streaming assíncrono monitorado por `pg_stat_replication`; escritas críticas sempre no primário |
-| SQS indisponível | Baixa | Baixo | Eventos são não-críticos; sistema continua operando sem eles |
-| Divergência de schema entre serviços | Média | Médio | Migrations independentes por serviço (Alembic) |
+O `edge-tls` usa nginx Alpine, `resolver 127.0.0.11 valid=10s` e upstreams por
+variável para resolver as réplicas dinamicamente. Ele serve o PWA diretamente
+do diretório `frontend-pwa` e faz proxy de `/auth`, `/pedidos`, `/eventos`,
+`/produtos`, `/estoque` e `/audit`; HSTS, `nosniff`, `DENY` e referrer são
+aplicados no server block. O redirect 8080 → 8443 usa `EDGE_HTTPS_PORT`.
 
 ---
 
-## 9. Roadmap v2
+## 8. Fluxos Operacionais da Sprint 6
 
-A evolução planejada para SaaS multi-loja, CI/CD, TLS 443 e alta disponibilidade
-está registrada na [issue #73](https://github.com/c4rlosfb/CaixaNaMao/issues/73)
-e no ADR-012. É trabalho futuro e não altera os contratos da v1.
+### 8.1 Criação assíncrona
 
-## 10. Glossário
+1. O PWA autenticado envia `POST /pedidos/async` com `Idempotency-Key`.
+2. O `servico-pedidos` valida catálogo/tenant e publica `CriarPedido` na fila
+   `caixanamao-comandos-pedidos`; responde `202` com URLs de status/eventos.
+3. Um worker concorrente consome a fila, executa a reserva gRPC e publica o
+   evento final.
+4. O PWA acompanha por SSE (`/pedidos/{id}/eventos`) ou polling; o estado é
+   compartilhado em Redis para funcionar em qualquer réplica.
+
+O contrato é *at-least-once*; a idempotência por `pedido_id`/`Idempotency-Key`
+é o que impede duplicidade de negócio.
+
+### 8.2 Réplicas e failover de aplicação
+
+O script `scripts/demo_sprint6.sh` verifica `X-Instance-ID` em `/health`,
+derruba uma réplica de `servico-pedidos`, confirma que a borda continua
+respondendo e restaura a réplica em um `trap EXIT`. O failover do PostgreSQL é
+**manual** (ADR-007); o script não promove a réplica.
+
+### 8.3 Auditoria assíncrona
+
+`servico-pedidos` e `servico-estoque` publicam eventos na fila de auditoria. O
+worker do `servico-autenticacao` valida o envelope (`event_id`, payload),
+grava `audit_logs` e só então dá ACK; reentrega vira `DUPLICADO`. O health do
+auth expõe `auditoria_sqs` para provar que o worker está ativo.
+
+---
+
+## 9. Riscos e Limitações Declaradas
+
+| Risco/limitação | Impacto | Mitigação/estado |
+|---|---|---|
+| Réplica de leitura indisponível | listagens/auditoria podem falhar | não há fallback automático; manter réplica saudável ou remover `DATABASE_READ_URL` |
+| Failover do PostgreSQL | indisponibilidade até promoção | promoção manual documentada em `replicacao-postgres.md` |
+| SQS Standard | entrega duplicada/ordem não garantida | idempotência por `pedido_id`/`event_id`, DLQ |
+| Redis indisponível | lock/SSE/idempotência falham | lock falha fechado; SQS e banco preservam o negócio |
+| Réplica defasada | leitura desatualizada | somente listagens/auditoria; escritas e saldo no primário |
+| Canal gRPC interno | sem TLS/mTLS | rede isolada do Compose; TLS interno é trabalho futuro |
+| Duas réplicas na `t3.micro` | pressão de RAM | tuning, `--workers 1`, profile do LocalStack e evidência de `docker stats` |
+| Sem exactly-once ponta a ponta | eventos/consumidores podem repetir | contrato at-least-once explícito e chaves de idempotência |
+
+---
+
+## 10. Roadmap v2
+
+A Sprint 6 entregou a hierarquia de três níveis, CI, mensageria de entrada,
+réplicas de aplicação, leitura na réplica e auditoria SQS. Continuam como
+trabalho futuro: RDS/ElastiCache gerenciados, ALB/ASG com estado realmente
+desacoplado, TLS interno/mTLS, failover automático de banco, exactly-once e
+observabilidade de produção. O roadmap detalhado está em
+[`roadmap-v2.md`](roadmap-v2.md) e na issue #73.
+
+## 11. Glossário
 
 | Termo | Definição |
 |---|---|
-| **gRPC** | Framework RPC de alta performance usando HTTP/2 e Protocol Buffers |
-| **JWT** | JSON Web Token — padrão para tokens de autenticação stateless |
-| **Redis Lock** | Mecanismo de exclusão mútua distribuída usando comandos atômicos do Redis |
-| **SQS** | Amazon Simple Queue Service — fila de mensagens gerenciada |
-| **ADR** | Architecture Decision Record — registro formal de uma decisão arquitetural |
-| **Circuit Breaker** | Padrão que interrompe chamadas a um serviço instável para evitar falhas em cascata |
+| **ADR** | Architecture Decision Record |
+| **DLQ** | Dead Letter Queue: destino de mensagens que excederam as tentativas |
+| **Escrow** | Cota local pré-alocada para um terminal, consumida offline |
+| **gRPC** | RPC binário sobre HTTP/2 + Protobuf |
+| **JWT** | Token assinado com claims de identidade/RBAC |
+| **PWA** | Progressive Web App offline-first |
+| **SQS** | Fila gerenciada da AWS; Standard neste projeto |
+| **SSE** | Server-Sent Events usado no acompanhamento de pedidos |
+| **WAL** | Write-Ahead Log do PostgreSQL, base da replicação streaming |
