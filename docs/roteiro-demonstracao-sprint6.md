@@ -43,6 +43,7 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.tls.yml \
   -f docker-compose.replicas.yml \
+  -f docker-compose.demo.yml \
   --profile localstack up -d --build
 ```
 
@@ -57,6 +58,17 @@ O PWA fica em `https://localhost:8443/`. O `frontend-pwa` não sobe como
 container nessa combinação (profile `standalone-pwa`): o `edge-tls` serve o
 diretório estático e faz proxy das APIs.
 
+O overlay `docker-compose.demo.yml` habilita o reestoque de demonstração. Antes
+do bloco assíncrono, restaure os itens de exemplo:
+
+```bash
+curl -kfsS -X POST https://localhost:8443/produtos/reestocar
+```
+
+Esse endpoint **não** existe sem o overlay demo
+(`PERMITIR_REESTOQUE_DEMO=true`); em uma execução sem o overlay, use um item
+que já exista no catálogo e ajuste `ITEM_ID`.
+
 Em homologação com AWS SQS real, troque o comando por:
 
 ```bash
@@ -64,8 +76,13 @@ docker compose \
   -f docker-compose.yml \
   -f docker-compose.homolog.yml \
   -f docker-compose.tls.yml \
-  -f docker-compose.replicas.yml up -d --build
+  -f docker-compose.replicas.yml \
+  -f docker-compose.demo.yml up -d --build
 ```
+
+> [!WARNING]
+> O overlay demo também habilita `PERMITIR_DEV_TOKENS=true`. Retire
+> `docker-compose.demo.yml` ao encerrar a apresentação.
 
 ## 3. Validar mensageria e réplicas em um comando
 
@@ -222,7 +239,9 @@ fallback automático:
 
 ## 6. Evidências para anexar ao PR/avaliação
 
-Registre a saída real, não apenas o comando:
+A evidência da execução local desta atualização está em
+[`docs/evidencias/sprint6-demo.md`](evidencias/sprint6-demo.md). Registre também
+a saída real da sua sessão, não apenas o comando:
 
 | Bloco | Comando/arquivo | Evidência mínima |
 |---|---|---|
