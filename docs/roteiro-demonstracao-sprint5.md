@@ -6,6 +6,10 @@
 > **Script de resiliência:** [`scripts/demonstracao_resiliencia.sh`](../scripts/demonstracao_resiliencia.sh)
 > **Arquitetura:** [`arquitetura.md`](arquitetura.md) · **Relatório:** [issue #20](https://github.com/c4rlosfb/CaixaNaMao/issues/20) (documento técnico final)
 
+> **Sprint 6:** este roteiro cobre a venda/offline/Escrow da Sprint 5. Para
+> réplicas, `202 Accepted`/SSE, auditoria SQS e hierarquia de lojas, use o
+> [`roteiro-demonstracao-sprint6.md`](roteiro-demonstracao-sprint6.md).
+
 Este roteiro cobre a demonstração da stack completa: ambiente, login, PDV
 offline, cotas, painel ADMIN, auditoria e a derrubada controlada do
 `servico-estoque` para mostrar tolerância a falhas. Ele substitui o roteiro da

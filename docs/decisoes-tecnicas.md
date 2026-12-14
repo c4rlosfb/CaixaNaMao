@@ -689,3 +689,117 @@ migrations da Sprint 5.
 - **Operação:** a v1 continua sendo a referência de deploy e demonstração;
   o roadmap não altera nenhum contrato em produção.
 
+---
+
+## ADR-013: Mensageria na entrada, SSE e auditoria assíncrona via SQS
+
+**Status:** Aceito — Sprint 6 (issue #95, com auditoria da issue #96)
+**Contexto:** o fluxo síncrono de criação de pedido mantém a reserva de estoque
+consistente, mas acopla a latência do cliente ao worker de estoque, ao banco e
+aos efeitos colaterais de notificação/auditoria. Em picos, a API precisa
+absorver a fila sem transformar cada tentativa em uma chamada síncrona.
+
+### Decisão
+
+1. `POST /pedidos/async` valida o JWT/catálogo, deriva um `pedido_id`
+   idempotente e publica um comando `CriarPedido` na fila Standard
+   `caixanamao-comandos-pedidos`; a resposta é `202 Accepted` com
+   `status_url`/`eventos_url`.
+2. Um worker do `servico-pedidos` consome a fila com *long polling* e
+   *competing consumers*, executa a reserva via gRPC e publica o evento final.
+3. O cliente acompanha o pedido por SSE (`GET /pedidos/{id}/eventos`) com
+   histórico compartilhado em Redis e fallback de polling; a conexão pode ser
+   atendida por qualquer réplica.
+4. A auditoria de pedidos/estoque é publicada na fila
+   `caixanamao-auditoria-eventos`; o worker do `servico-autenticacao` grava
+   `audit_logs` de forma idempotente por `event_id` antes do ACK.
+5. Todas as filas são Standard, com retenção de 4 dias, DLQ e
+   `maxReceiveCount=3`.
+
+### Consequências
+
+- **Positivas:** desacoplamento temporal, absorção de picos, retry/DLQ,
+  cliente recebe `202` sem esperar banco/estoque, auditoria fora do caminho
+  crítico.
+- **Negativas:** o contrato é *at-least-once* (não exactly-once); consumidores
+  precisam ser idempotentes; o estado final é eventual; SSE depende de Redis
+  para atravessar réplicas e o worker precisa estar saudável para a fila drenar.
+- **Operação:** o health do auth expõe `auditoria_sqs`; o health do pedidos
+  expõe o worker; uma fila sem consumidor é uma falha observável, não uma venda
+  duplicada.
+
+---
+
+## ADR-014: Réplicas horizontais, DNS dinâmico e orçamento de RAM na t3.micro
+
+**Status:** Aceito — Sprint 6 (issues #92, #93 e #94)
+**Contexto:** a stack precisa de duas réplicas por serviço para demonstrar
+escala horizontal e continuidade, mas a EC2 `t3.micro` tem 1 GB de RAM e um
+container não pode publicar a mesma porta do host duas vezes.
+
+### Decisão
+
+1. O overlay `docker-compose.replicas.yml` define duas réplicas de cada
+   microsserviço (`REPLICAS_*`, default `2`), sem portas públicas
+   (`ports: !override []`); o acesso externo é feito exclusivamente pelo
+   `edge-tls`.
+2. Migrations/seed são jobs one-shot (`pedidos-migrate`, `estoque-migrate`,
+   `auth-migrate`) que terminam antes das réplicas; os serviços sobem com
+   `RUN_MIGRATIONS=false`/`RUN_SEED_AUTH=false`.
+3. O `servico-pedidos` usa target gRPC `dns:///servico-estoque:50051` com
+   `grpc.lb_policy_name=round_robin`; o nginx da borda usa
+   `resolver 127.0.0.11 valid=10s` e upstreams por variável para acompanhar o
+   DNS do Compose.
+4. Redis é compartilhado entre réplicas para locks, idempotência e histórico
+   de SSE. Cada Uvicorn roda com `--workers 1` e pools reduzidos; os limites
+   padrão são `mem_limit: 160m`/`memswap_limit: 320m`, com PostgreSQL em
+   `shared_buffers=48MB`.
+5. O CI valida `docker compose config` nas combinações de overlays, mas a
+   evidência de memória/failover é feita pelo runbook com `docker stats` e
+   `scripts/demo_sprint6.sh`.
+
+### Consequências
+
+- **Positivas:** escala horizontal por serviço, sem colisão de portas; a borda
+  resolve novas réplicas sem recriar o nginx; estado de sessão não fica preso
+  a uma instância.
+- **Negativas:** a topologia consome mais RAM; o failover de aplicação não
+  substitui a alta disponibilidade do banco; o balanceamento depende do DNS e
+  da política gRPC; o script de demonstração precisa de stack saudável.
+- **Limites:** a `t3.micro` é um alvo de demonstração, não uma capacidade de
+  produção; RDS/ALB/ASG e failover automático continuam no roadmap v2.
+
+---
+
+## ADR-015: Unificação gRPC Pedidos ↔ Estoque e leitura na réplica
+
+**Status:** Aceito — Sprint 6 (issues #91 e #96)
+**Contexto:** o `servico-estoque` ainda expunha parte do reestoque por HTTP e a
+réplica PostgreSQL era usada apenas para diagnóstico, apesar de a Sprint 6
+precisar aliviar o primário em listagens/auditoria e manter um contrato único
+entre Pedidos e Estoque.
+
+### Decisão
+
+1. O contrato `EstoqueService` passa a cobrir também `Reestocar`; o
+   `servico-pedidos` chama esse RPC pelo mesmo canal gRPC das reservas/cotas.
+   A porta HTTP `:8002` permanece apenas como health check em loopback, sem
+   ser o caminho de negócio.
+2. `DATABASE_READ_URL` é opcional e usa um engine separado quando configurado.
+   `GET /pedidos` (pedidos) e `GET /audit/acoes` (autenticação) usam a sessão de
+   leitura; login, refresh, criação, reserva e mutações continuam no primário.
+3. URL vazia mantém o primário (compatibilidade); a URL preenchida mas
+   indisponível **falha a leitura**, sem fallback automático.
+4. O overlay de réplicas define `DATABASE_READ_URL` para os bancos
+   correspondentes; a réplica é hot standby assíncrona e pode estar defasada.
+
+### Consequências
+
+- **Positivas:** um único contrato gRPC para a operação de estoque; menos
+  acoplamento HTTP; alívio do primário em consultas tolerantes a lag.
+- **Negativas:** a leitura pode ficar desatualizada; a indisponibilidade da
+  réplica afeta listagens/auditoria; a promoção do PostgreSQL continua manual;
+  `:8002` não pode ser reutilizada como API de negócio.
+- **Operação:** health e métricas continuam no primário; o runbook deve testar
+  explicitamente a réplica configurada e documentar o fallback como trabalho
+  futuro.
