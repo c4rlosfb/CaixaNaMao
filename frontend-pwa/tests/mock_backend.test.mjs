@@ -166,3 +166,61 @@ test("Modo Fila Async (202 Accepted) consome saldo central sem exigir cota Escro
   const cotaAgua = syncResp.data.cotas.find((c) => c.item_id === agua.id);
   assert.equal(cotaAgua.quantidade_alocada, 7);
 });
+
+test("ADMIN Lojas: lista, cria, alterna status e bloqueia acesso de LOJA com 403", async () => {
+  const authAdmin = await loginDemo("admin", "admin123");
+  assert.equal(authAdmin.role, "ADMIN");
+
+  const listInicial = await mockRequest({
+    method: "GET",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+  });
+  assert.equal(listInicial.status, 200);
+  assert.equal(listInicial.data.length, 1);
+  assert.equal(listInicial.data[0].total_barracas, 2);
+
+  const criada = await mockRequest({
+    method: "POST",
+    path: "/auth/admin/lojas",
+    token: authAdmin.access_token,
+    body: { nome: "Feira Central", slug: "feira-central", ativa: true },
+  });
+  assert.equal(criada.status, 201);
+  assert.equal(criada.data.slug, "feira-central");
+  assert.equal(criada.data.total_barracas, 0);
+
+  // Slug duplicado -> 409
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "POST",
+        path: "/auth/admin/lojas",
+        token: authAdmin.access_token,
+        body: { nome: "Outra Feira", slug: "feira-central", ativa: true },
+      }),
+    (err) => err && err.status === 409
+  );
+
+  // Desativar loja -> 200
+  const desativada = await mockRequest({
+    method: "PATCH",
+    path: `/auth/admin/lojas/${criada.data.id}`,
+    token: authAdmin.access_token,
+    body: { ativa: false },
+  });
+  assert.equal(desativada.status, 200);
+  assert.equal(desativada.data.ativa, false);
+
+  // RBAC: perfil LOJA não pode acessar /auth/admin/lojas -> 403
+  const authLoja = await loginDemo("loja", "loja123");
+  await assert.rejects(
+    () =>
+      mockRequest({
+        method: "GET",
+        path: "/auth/admin/lojas",
+        token: authLoja.access_token,
+      }),
+    (err) => err && err.status === 403
+  );
+});

@@ -592,6 +592,80 @@ export async function mockRequest({ method, path, body, token, correlationId }) 
     throw { status: 403, message: "Acesso restrito ao perfil ADMIN." };
   }
 
+  if (method === "GET" && path === "/auth/admin/lojas") {
+    const lista = (estado.lojas || []).map((l) => ({
+      ...l,
+      total_barracas: estado.barracas.filter((b) => String(b.loja_id) === String(l.id)).length,
+    }));
+    return { status: 200, correlationId: cid, data: lista };
+  }
+
+  if (method === "POST" && path === "/auth/admin/lojas") {
+    const nome = String(body?.nome || "").trim();
+    const slug = String(body?.slug || "").trim().toLowerCase();
+    if (nome.length < 3) throw { status: 422, message: "Nome da loja deve ter ao menos 3 caracteres." };
+    if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) {
+      throw { status: 422, message: "Slug inválido (use apenas letras minúsculas, números e hífen; mín. 3 chars)." };
+    }
+    if ((estado.lojas || []).some((l) => l.slug === slug)) {
+      throw { status: 409, message: "Slug já utilizado por outra loja." };
+    }
+    const nova = {
+      id: gerarUUID(),
+      nome,
+      slug,
+      ativa: body?.ativa !== undefined ? Boolean(body.ativa) : true,
+      criado_em: new Date().toISOString(),
+    };
+    estado.lojas = estado.lojas || [];
+    estado.lojas.push(nova);
+    registrarAuditDemo(estado, {
+      actor_nome: user.nome || user.login || "ADMIN",
+      actor_email: `${user.login || "admin"}@caixanamao.local`,
+      oauth_provider: "local",
+      auth_method: "password",
+      role: "ADMIN",
+      barraca_id: null,
+      loja_id: nova.id,
+      terminal_id: null,
+      servico_origem: "servico-autenticacao",
+      acao: "LOJA_CRIADA",
+      recurso_tipo: "loja",
+      recurso_id: nova.id,
+      sucesso: true,
+      correlation_id: cid,
+    });
+    salvarEstado(estado);
+    return { status: 201, correlationId: cid, data: { ...nova, total_barracas: 0 } };
+  }
+
+  const matchAdminLojaPatch = path.match(/^\/auth\/admin\/lojas\/([^/]+)$/);
+  if (method === "PATCH" && matchAdminLojaPatch) {
+    const loja = (estado.lojas || []).find((l) => l.id === matchAdminLojaPatch[1]);
+    if (!loja) throw { status: 404, message: "Loja não encontrada." };
+    if (body?.nome !== undefined) loja.nome = String(body.nome).trim();
+    if (body?.ativa !== undefined) loja.ativa = Boolean(body.ativa);
+    registrarAuditDemo(estado, {
+      actor_nome: user.nome || user.login || "ADMIN",
+      actor_email: `${user.login || "admin"}@caixanamao.local`,
+      oauth_provider: "local",
+      auth_method: "password",
+      role: "ADMIN",
+      barraca_id: null,
+      loja_id: loja.id,
+      terminal_id: null,
+      servico_origem: "servico-autenticacao",
+      acao: "LOJA_ATUALIZADA",
+      recurso_tipo: "loja",
+      recurso_id: loja.id,
+      sucesso: true,
+      correlation_id: cid,
+    });
+    salvarEstado(estado);
+    const total_barracas = estado.barracas.filter((b) => String(b.loja_id) === String(loja.id)).length;
+    return { status: 200, correlationId: cid, data: { ...loja, total_barracas } };
+  }
+
   if (method === "GET" && path === "/auth/admin/barracas") {
     return { status: 200, correlationId: cid, data: estado.barracas.map(({ senha, ...rest }) => rest) };
   }

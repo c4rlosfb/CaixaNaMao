@@ -407,6 +407,10 @@ export const api = {
   lojaCriarBarraca: (payload) => request("POST", "/auth/loja/barracas", payload),
   lojaAtualizarBarraca: (barracaId, payload) =>
     request("PATCH", `/auth/loja/barracas/${encodeURIComponent(barracaId)}`, payload),
+  adminListarLojas: () => request("GET", "/auth/admin/lojas"),
+  adminCriarLoja: (payload) => request("POST", "/auth/admin/lojas", payload),
+  adminAtualizarLoja: (lojaId, payload) =>
+    request("PATCH", `/auth/admin/lojas/${encodeURIComponent(lojaId)}`, payload),
   adminListarBarracas: () => request("GET", "/auth/admin/barracas"),
   adminCriarBarraca: (payload) => request("POST", "/auth/admin/barracas", payload),
   adminAlterarStatusBarraca: (barracaId, ativa) =>
