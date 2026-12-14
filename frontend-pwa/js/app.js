@@ -52,6 +52,9 @@ const state = {
   enviandoAsync: false,
   sseStreamsAtivos: new Set(),
   vendasAsyncRecentes: [],
+  volumeAsyncSessao: 0,
+  pedidosAsyncConfirmadosSessao: 0,
+  pedidosAsyncContabilizados: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -94,11 +97,9 @@ function atualizarKpisPdv() {
 
   const pendentes = state.filaVendas.filter((v) => v.status === "PENDENTE_SYNC" || v.status === "ERRO").length;
   const erros = state.filaVendas.filter((v) => v.status === "ERRO").length;
-  const asyncConfirmadas = state.vendasAsyncRecentes.filter((v) => v.status === "CONFIRMADO");
   const volumeOffline = state.filaVendas.reduce((acc, v) => acc + Number(v.total || 0), 0);
-  const volumeAsync = asyncConfirmadas.reduce((acc, v) => acc + Number(v.total || 0), 0);
-  const volume = volumeOffline + volumeAsync;
-  const totalPedidosSessao = state.filaVendas.length + asyncConfirmadas.length;
+  const volume = volumeOffline + Number(state.volumeAsyncSessao || 0);
+  const totalPedidosSessao = state.filaVendas.length + Number(state.pedidosAsyncConfirmadosSessao || 0);
   const offline = isOffline();
 
   const elCota = $("kpi-cota-total");
@@ -629,14 +630,18 @@ function renderizarCarrinho() {
   btnConfirmar.disabled = Boolean(state.enviandoAsync);
 }
 
+function renderStatusPill(variante, texto) {
+  return `<span class="status-pill ${variante}"><span class="status-dot"></span>${esc(texto)}</span>`;
+}
+
 function badgeStatusVenda(status) {
   if (status === "SINCRONIZADO" || status === "SINCRONIZADO_ANTERIORMENTE") {
-    return `<span class="status-pill status-ok"><span class="status-dot"></span>${esc(status)}</span>`;
+    return renderStatusPill("status-ok", status);
   }
   if (status === "ERRO") {
-    return `<span class="status-pill status-err"><span class="status-dot"></span>ERRO</span>`;
+    return renderStatusPill("status-err", "ERRO");
   }
-  return `<span class="status-pill status-pend"><span class="status-dot"></span>PENDENTE LOCAL</span>`;
+  return renderStatusPill("status-pend", "PENDENTE LOCAL");
 }
 
 function renderizarFilaSync() {
@@ -754,13 +759,9 @@ async function sincronizarCatalogoECotasOnline() {
 
 function badgeStatusAsync(status) {
   const st = String(status || "ENFILEIRADO").toUpperCase();
-  if (st === "CONFIRMADO") {
-    return `<span class="status-pill status-ok"><span class="status-dot"></span>CONFIRMADO</span>`;
-  }
-  if (st === "FALHOU" || st === "CANCELADO") {
-    return `<span class="status-pill status-err"><span class="status-dot"></span>${esc(st)}</span>`;
-  }
-  return `<span class="status-pill status-pend"><span class="status-dot"></span>${esc(st)}</span>`;
+  if (st === "CONFIRMADO") return renderStatusPill("status-ok", "CONFIRMADO");
+  if (st === "FALHOU" || st === "CANCELADO") return renderStatusPill("status-err", st);
+  return renderStatusPill("status-pend", st);
 }
 
 function renderizarVendasAsync() {
@@ -824,12 +825,12 @@ function renderizarVendasAsync() {
   }
 }
 
-function registrarOuAtualizarVendaAsync(registro) {
+function registrarOuAtualizarVendaAsync(registro, { criarSeAusente = true } = {}) {
   if (!registro?.pedido_id) return;
   const idx = state.vendasAsyncRecentes.findIndex((v) => v.pedido_id === registro.pedido_id);
   if (idx >= 0) {
     state.vendasAsyncRecentes[idx] = { ...state.vendasAsyncRecentes[idx], ...registro };
-  } else {
+  } else if (criarSeAusente) {
     state.vendasAsyncRecentes.unshift({
       criado_em: new Date().toISOString(),
       ...registro,
@@ -837,8 +838,17 @@ function registrarOuAtualizarVendaAsync(registro) {
     if (state.vendasAsyncRecentes.length > 50) {
       state.vendasAsyncRecentes.length = 50;
     }
+  } else {
+    return;
   }
   renderizarVendasAsync();
+}
+
+function contabilizarVendaAsyncConfirmada(pedidoId, total) {
+  if (!pedidoId || state.pedidosAsyncContabilizados.has(pedidoId)) return;
+  state.pedidosAsyncContabilizados.add(pedidoId);
+  state.pedidosAsyncConfirmadosSessao += 1;
+  state.volumeAsyncSessao += Number(total || 0);
   atualizarKpisPdv();
 }
 
@@ -912,13 +922,16 @@ async function confirmarVendaAssincrona(itens) {
 
     const fecharStream = await api.abrirStreamPedidoEventos(pedidoId, {
       onStatus: (ev) => {
-        registrarOuAtualizarVendaAsync({
-          pedido_id: pedidoId,
-          status: String(ev.status || "ENFILEIRADO").toUpperCase(),
-          origem: ev.origem || "SSE",
-          correlation_id: ev.correlation_id || cid,
-          detalhe: "Processando na fila SQS…",
-        });
+        registrarOuAtualizarVendaAsync(
+          {
+            pedido_id: pedidoId,
+            status: String(ev.status || "ENFILEIRADO").toUpperCase(),
+            origem: ev.origem || "SSE",
+            correlation_id: ev.correlation_id || cid,
+            detalhe: "Processando na fila SQS…",
+          },
+          { criarSeAusente: false }
+        );
         atualizarPainelPedidoAsync({
           status: `${ev.status || "ENFILEIRADO"} (202 Accepted)`,
           pedidoId,
@@ -930,14 +943,21 @@ async function confirmarVendaAssincrona(itens) {
       onTerminal: async (ev) => {
         state.sseStreamsAtivos.delete(fecharStream);
         const st = String(ev.status || "CONFIRMADO").toUpperCase();
-        registrarOuAtualizarVendaAsync({
-          pedido_id: pedidoId,
-          status: st,
-          total: ev.total != null ? Number(ev.total) : totalEstimado,
-          origem: ev.origem || "SSE",
-          correlation_id: ev.correlation_id || cid,
-          detalhe: ev.erro ? ev.erro : "Processado pela réplica",
-        });
+        const valorFinal = ev.total != null ? Number(ev.total) : totalEstimado;
+        registrarOuAtualizarVendaAsync(
+          {
+            pedido_id: pedidoId,
+            status: st,
+            total: valorFinal,
+            origem: ev.origem || "SSE",
+            correlation_id: ev.correlation_id || cid,
+            detalhe: ev.erro ? ev.erro : "Processado pela réplica",
+          },
+          { criarSeAusente: false }
+        );
+        if (st === "CONFIRMADO") {
+          contabilizarVendaAsyncConfirmada(pedidoId, valorFinal);
+        }
         atualizarPainelPedidoAsync({
           status: st,
           pedidoId,
@@ -966,13 +986,16 @@ async function confirmarVendaAssincrona(itens) {
       },
       onErro: (msg) => {
         state.sseStreamsAtivos.delete(fecharStream);
-        registrarOuAtualizarVendaAsync({
-          pedido_id: pedidoId,
-          status: "AGUARDANDO",
-          origem: "POLLING",
-          correlation_id: cid,
-          detalhe: msg,
-        });
+        registrarOuAtualizarVendaAsync(
+          {
+            pedido_id: pedidoId,
+            status: "AGUARDANDO",
+            origem: "POLLING",
+            correlation_id: cid,
+            detalhe: msg,
+          },
+          { criarSeAusente: false }
+        );
         atualizarPainelPedidoAsync({
           status: "AGUARDANDO CONFIRMAÇÃO",
           pedidoId,
@@ -1187,6 +1210,9 @@ async function encerrarSessaoLocal({ motivo = null } = {}) {
   state.catalogo = [];
   state.filaVendas = [];
   state.vendasAsyncRecentes = [];
+  state.volumeAsyncSessao = 0;
+  state.pedidosAsyncConfirmadosSessao = 0;
+  state.pedidosAsyncContabilizados.clear();
   state.lojaBarracas = [];
   state.lojaBarracaSelecionada = null;
   state.auditoriaPdv = [];
@@ -1930,8 +1956,7 @@ function bindEventos() {
     btnLimparAsync.addEventListener("click", () => {
       state.vendasAsyncRecentes = [];
       renderizarVendasAsync();
-      atualizarKpisPdv();
-      toast("Lista de vendas online limpa.", "info");
+      toast("Lista de vendas online limpa (KPIs da sessão preservados).", "info");
     });
   }
 
