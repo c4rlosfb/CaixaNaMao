@@ -1210,14 +1210,22 @@ async function carregarBarracasAdmin() {
 function renderizarBarracasAdmin() {
   const tbody = $("tabela-admin-barracas");
   if (!state.adminBarracas.length) {
-    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;">Nenhuma barraca cadastrada.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;">Nenhuma barraca cadastrada.</td></tr>`;
     return;
   }
+  const lojasPorId = new Map(state.adminLojas.map((l) => [String(l.id), l]));
   tbody.innerHTML = state.adminBarracas
-    .map(
-      (b) => `
+    .map((b) => {
+      const loja = b.loja_id ? lojasPorId.get(String(b.loja_id)) : null;
+      const lojaHtml = loja
+        ? `<strong>${esc(loja.nome)}</strong><br /><span class="mono" style="font-size:0.75rem; color:var(--text-dim);">${esc(loja.slug || "")}${loja.ativa ? "" : " · Inativa"}</span>`
+        : b.loja_id
+          ? `<span class="mono" style="font-size:0.78rem; color:var(--text-dim);">${esc(String(b.loja_id).slice(0, 8))}…</span>`
+          : `<span style="color:var(--text-dim);">—</span>`;
+      return `
       <tr>
         <td><strong>${esc(b.nome)}</strong></td>
+        <td>${lojaHtml}</td>
         <td class="mono">${esc(b.login)}</td>
         <td class="mono">${esc(String(b.id).slice(0, 8))}…</td>
         <td>${b.ativa ? '<span class="badge badge-online">Ativa</span>' : '<span class="badge badge-danger">Inativa</span>'}</td>
@@ -1230,8 +1238,8 @@ function renderizarBarracasAdmin() {
           </button>
         </td>
       </tr>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -1891,6 +1899,10 @@ function renderizarAdminLojas() {
     `
     )
     .join("");
+
+  if (state.adminBarracas.length) {
+    renderizarBarracasAdmin();
+  }
 }
 
 /* --- Funcoes LOJA (Hierarquia 3 Níveis — Issue #97) --- */
